@@ -12,17 +12,21 @@ class DataResponse(BaseModel, Generic[T]):
     simulated: Literal[True] = True
 
 
-class HealthResponse(BaseModel):
-    status: Literal["ok"] = "ok"
+class HealthResponse(ApiModel):
+    status: Literal["ok", "degraded"] = "ok"
     mode: Literal["simulation"] = "simulation"
     simulated: Literal[True] = True
+    repository_mode: Literal["mock", "database"] | None = None
+    database_connected: bool | None = None
 
 
 class ServiceStatusResponse(ApiModel):
-    status: Literal["operational"] = "operational"
+    status: Literal["operational", "degraded"] = "operational"
     mode: Literal["simulation"] = "simulation"
-    data_source: Literal["mock"] = "mock"
+    data_source: Literal["mock", "postgresql"] = "mock"
     simulated: Literal[True] = True
+    repository_mode: Literal["mock", "database"] | None = None
+    database_connected: bool | None = None
 
 
 class ErrorDetail(ApiModel):

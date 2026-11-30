@@ -1,37 +1,54 @@
 # PortSafe
 
-PortSafe is a map-first maritime operations demo. Its vessel positions, port statistics, and API responses are fictional and explicitly simulated; the project does not use live AIS data.
+PortSafe is a map-first maritime operations demo. Port, vessel, position, and statistics records are fictional and explicitly simulated; the project does not use live AIS data.
 
-## Project architecture
+## Architecture
 
 ```text
 backend/
   app/
     api/           Versioned FastAPI routes
-    core/          Settings and dependency wiring
+    core/          Settings, database lifecycle, and dependency wiring
     data/          Fictional demonstration records
-    models/        Pydantic domain and response models
-    repositories/  Repository interfaces and mock implementations
-    services/      Port, vessel and statistics operations
-  tests/
+    models/        Pydantic API models and SQLAlchemy tables
+    repositories/  Repository interfaces, mock, and PostgreSQL implementations
+    scripts/       Idempotent demonstration-data seeder
+    services/       Port, vessel, and statistics operations
+  migrations/      Alembic PostGIS migrations
+  tests/           API, configuration, and opt-in database integration tests
 src/
-  components/      Layout, dashboard, map and UI components
+  components/      Layout, dashboard, map, and UI components
   data/            Local fallback records and vessel styling
   hooks/           Dashboard state and data loading
   services/        Typed API client and offline demo fallback
-  types/           Shared frontend data contracts
+  types/           Frontend data contracts
+docker-compose.yml PostgreSQL/PostGIS development and test databases
 ```
 
-The API depends on repository interfaces, not the mock-data module. Replace the repository implementations with PostgreSQL-backed implementations in a later phase without changing the route contracts. The frontend calls the typed API service; if the API is unreachable or returns invalid data, it uses the local fictional dataset and clearly labels the experience **OFFLINE DEMO**.
+FastAPI routes depend on repository interfaces. The default `mock` repository keeps the Phase 2 API behavior; explicit `database` mode selects SQLAlchemy/PostgreSQL repositories without changing the existing port, vessel, statistics, or error response contracts. Vessel reads use each vessel's latest recorded position. The frontend continues to use its explicitly labelled offline demonstration data if the API is unavailable or reports a degraded database.
 
 ## Requirements
 
 - Node.js 20.19+ or 22.12+ and npm
 - Python 3.10+
+- Docker Engine with Docker Compose v2 for PostgreSQL/PostGIS
 
-## Backend setup
+## Configuration
 
-From the repository root:
+Copy both examples and replace the local-only placeholder password before starting the database:
+
+```bash
+cp .env.example .env
+cp backend/.env.example backend/.env
+```
+
+The root `.env` configures Vite and the Compose services. `backend/.env` configures FastAPI. `DATABASE_URL` must use the `postgresql+psycopg://` driver, and its password must match `POSTGRES_PASSWORD`. `REPOSITORY_MODE` defaults to `mock`; set it to `database` to opt in to persistent storage. Database mode requires `DATABASE_URL`; connection errors are reported as degraded/unavailable and never trigger a mock-data fallback.
+
+Compose publishes database ports only on `127.0.0.1` by default. The upstream PostGIS tag currently publishes amd64 images; on Apple Silicon, Compose uses Docker Desktop's amd64 emulation. The example password is a placeholder for local development, not a production credential. Do not commit populated `.env` files.
+
+## Backend
+
+Install the API dependencies:
 
 ```bash
 cd backend
@@ -39,39 +56,67 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
-cp .env.example .env
+```
+
+### Mock mode
+
+With `REPOSITORY_MODE=mock` in `backend/.env`, run:
+
+```bash
+cd backend
+source .venv/bin/activate
 uvicorn app.main:app --reload
 ```
 
-The API listens at `http://127.0.0.1:8000`. Interactive OpenAPI documentation is available at `http://127.0.0.1:8000/docs`.
+### PostgreSQL/PostGIS mode
 
-### Backend environment
+From the repository root, start the local database:
 
-`backend/.env.example` contains development defaults:
+```bash
+docker compose up -d --wait db
+```
 
-- `APP_NAME`: API title.
-- `API_PREFIX`: versioned route prefix (`/api/v1`).
-- `CORS_ORIGINS`: comma-separated allowed frontend origins.
+In `backend/.env`, set `REPOSITORY_MODE=database` and configure `DATABASE_URL` to match the local user, password, and port. Then apply the schema and seed fictional data:
 
-The development CORS defaults permit Vite at `localhost:5173` and `127.0.0.1:5173`. No credentials or secrets are required.
+```bash
+cd backend
+source .venv/bin/activate
+alembic upgrade head
+python -m app.scripts.seed_demo_data
+uvicorn app.main:app --reload
+```
+
+The seed command is idempotent and marks all inserted rows as simulated. The default migration creates PostGIS and the initial `ports`, `vessels`, `vessel_positions`, and `port_statistics` tables.
+
+Alembic commands run from `backend/`:
+
+```bash
+alembic current
+alembic upgrade head
+alembic downgrade -1
+```
+
+`alembic downgrade base` removes the PortSafe schema and data. Only run destructive migration commands against a database you intend to reset.
+
+The API listens at `http://127.0.0.1:8000`; interactive OpenAPI documentation is available at `http://127.0.0.1:8000/docs`.
 
 ### API endpoints
 
-All data-bearing responses include `simulated: true`. Collection and item endpoints wrap records in a `data` property.
+All data-bearing responses include `simulated: true`; collection and item endpoints wrap records in `data`.
 
 | Method and path | Description |
 | --- | --- |
-| `GET /api/v1/health` | Health check and simulation mode |
-| `GET /api/v1/status` | Service status and data-source mode |
+| `GET /api/v1/health` | Health and simulation/repository mode |
+| `GET /api/v1/status` | Service status and database connectivity |
 | `GET /api/v1/ports` | Fictional port collection |
 | `GET /api/v1/ports/{port_id}` | Port by identifier |
-| `GET /api/v1/vessels` | Fictional vessel collection; supports `port_id`, `search`, and `limit` query parameters |
+| `GET /api/v1/vessels` | Fictional vessels; supports `port_id`, `search`, and `limit` |
 | `GET /api/v1/vessels/{vessel_id}` | Vessel by identifier |
 | `GET /api/v1/statistics?port_id=halifax` | Simulated statistics for a port |
 
-Unknown resources return `404`; invalid request parameters return `422`, with a consistent JSON error envelope.
+Unknown resources return `404`, invalid request parameters return `422`, and database query failures return a credential-safe `503` error. Health and status report database-mode connectivity without exposing connection details.
 
-## Frontend setup
+## Frontend
 
 From the repository root:
 
@@ -81,13 +126,9 @@ cp .env.example .env
 npm run dev
 ```
 
-`VITE_API_BASE_URL` sets the API root and defaults to `http://127.0.0.1:8000/api/v1`. When running the frontend without the backend, the app continues in explicitly marked offline demo mode. An internet connection is required for Carto/OpenStreetMap basemap tiles.
+`VITE_API_BASE_URL` sets the API root and defaults to `http://127.0.0.1:8000/api/v1`. The dashboard continues in labelled offline demo mode when the backend is unreachable or degraded. An internet connection is required for Carto/OpenStreetMap basemap tiles.
 
-## Run both services
-
-Run the backend and frontend commands in separate terminals. Start the API first for API-connected simulation mode; otherwise the dashboard remains usable with local demo data.
-
-## Verification
+## Tests and verification
 
 Frontend:
 
@@ -101,4 +142,23 @@ Backend, from `backend/` with its virtual environment active:
 
 ```bash
 pytest
+```
+
+API and configuration tests run without PostgreSQL. Database integration tests are skipped unless `PORTSAFE_TEST_DATABASE_URL` points to a dedicated local PostgreSQL database whose name ends in `_test`. The integration tests refuse remote or non-test databases; they cover migrations and rollback, connectivity, persistence, repository retrieval, foreign keys, PostGIS coordinate serialization, seed idempotency, and API compatibility.
+
+To run those tests using Compose's separate test database:
+
+```bash
+# From the repository root
+docker compose --profile test up -d --wait test-db
+
+# From backend/, with the virtual environment active
+PORTSAFE_TEST_DATABASE_URL=postgresql+psycopg://portsafe:change-me-local-only@127.0.0.1:54330/portsafe_test pytest tests/test_database_integration.py
+```
+
+Use the password configured in the root `.env` in that test URL. The test service has a separate named volume and loopback-only port. Stop services without deleting their persistent data:
+
+```bash
+docker compose stop db
+docker compose --profile test stop test-db
 ```

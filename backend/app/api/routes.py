@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from app.core.dependencies import (
     get_port_service,
@@ -24,14 +24,37 @@ IdentifierPath = Annotated[
 ]
 
 
-@router.get("/health", response_model=HealthResponse)
-def health() -> HealthResponse:
-    return HealthResponse()
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    response_model_exclude_none=True,
+)
+def health(request: Request) -> HealthResponse:
+    if request.app.state.repository_mode == "mock":
+        return HealthResponse()
+    connected = request.app.state.database_is_healthy()
+    return HealthResponse(
+        status="ok" if connected else "degraded",
+        repository_mode="database",
+        database_connected=connected,
+    )
 
 
-@router.get("/status", response_model=ServiceStatusResponse)
-def status() -> ServiceStatusResponse:
-    return ServiceStatusResponse()
+@router.get(
+    "/status",
+    response_model=ServiceStatusResponse,
+    response_model_exclude_none=True,
+)
+def status(request: Request) -> ServiceStatusResponse:
+    if request.app.state.repository_mode == "mock":
+        return ServiceStatusResponse()
+    connected = request.app.state.database_is_healthy()
+    return ServiceStatusResponse(
+        status="operational" if connected else "degraded",
+        data_source="postgresql",
+        repository_mode="database",
+        database_connected=connected,
+    )
 
 
 @router.get("/ports", response_model=DataResponse[list[Port]])

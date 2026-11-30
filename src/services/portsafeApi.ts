@@ -7,8 +7,10 @@ const apiBaseUrl = (
 type ApiStatus = {
   status: "operational";
   mode: "simulation";
-  dataSource: "mock";
+  dataSource: "mock" | "postgresql";
   simulated: true;
+  repositoryMode?: "mock" | "database";
+  databaseConnected?: boolean;
 };
 
 export class ApiRequestError extends Error {
@@ -65,7 +67,11 @@ function isApiStatus(value: unknown): value is ApiStatus {
   return isRecord(value)
     && value.status === "operational"
     && value.mode === "simulation"
-    && value.dataSource === "mock"
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && (
+      value.dataSource !== "postgresql"
+      || (value.repositoryMode === "database" && value.databaseConnected === true)
+    )
     && value.simulated === true;
 }
 

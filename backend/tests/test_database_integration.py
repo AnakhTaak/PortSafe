@@ -1,0 +1,233 @@
+import os
+from collections.abc import Generator
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from geoalchemy2.elements import WKTElement
+import pytest
+from sqlalchemy import Engine, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.engine import make_url
+
+from app.core.config import Settings
+from app.core.database import (
+    SessionFactory,
+    create_database_engine,
+    create_session_factory,
+    database_is_healthy,
+    session_scope,
+)
+from app.data.mock_data import PORTS, VESSELS
+from app.main import app as mock_app
+from app.main import create_app
+from app.models.orm import (
+    PortRecord,
+    PortStatisticRecord,
+    VesselPositionRecord,
+    VesselRecord,
+)
+from app.repositories.database_repository import (
+    DatabasePortsRepository,
+    DatabaseVesselsRepository,
+)
+from app.scripts.seed_demo_data import DATA_SOURCE, seed_demo_data
+
+API = "/api/v1"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ALEMBIC_CONFIG = BACKEND_DIR / "alembic.ini"
+
+
+def require_test_database_url() -> str:
+    raw_url = os.getenv("PORTSAFE_TEST_DATABASE_URL")
+    if not raw_url:
+        pytest.skip(
+            "Set PORTSAFE_TEST_DATABASE_URL to a dedicated local *_test database."
+        )
+    url = make_url(raw_url)
+    if (
+        url.drivername != "postgresql+psycopg"
+        or url.host not in {"localhost", "127.0.0.1", "::1"}
+        or url.database is None
+        or not url.database.endswith("_test")
+    ):
+        pytest.fail(
+            "Integration tests require a local PostgreSQL database whose name ends "
+            "in '_test'; refusing to run against any other database."
+        )
+    return raw_url
+
+
+def run_migration(engine: Engine, revision: str) -> None:
+    configuration = Config(str(ALEMBIC_CONFIG))
+    with engine.connect() as connection:
+        configuration.attributes["connection"] = connection
+        if revision == "base":
+            command.downgrade(configuration, revision)
+        else:
+            command.upgrade(configuration, revision)
+
+
+@pytest.fixture(scope="session")
+def migrated_engine() -> Generator[Engine, None, None]:
+    engine = create_database_engine(require_test_database_url())
+    try:
+        run_migration(engine, "head")
+        yield engine
+    finally:
+        run_migration(engine, "base")
+        engine.dispose()
+
+
+@pytest.fixture
+def session_factory(migrated_engine: Engine) -> SessionFactory:
+    return create_session_factory(migrated_engine)
+
+
+def test_database_connectivity(migrated_engine: Engine) -> None:
+    assert database_is_healthy(migrated_engine)
+
+
+def test_migrations_can_be_rolled_back_and_reapplied(migrated_engine: Engine) -> None:
+    run_migration(migrated_engine, "base")
+    run_migration(migrated_engine, "head")
+    with migrated_engine.connect() as connection:
+        assert connection.execute(
+            select(func.to_regclass("public.ports"))
+        ).scalar_one() == "ports"
+
+
+def test_database_repository_retrieves_seeded_ports_and_vessels(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    ports = DatabasePortsRepository(session_factory)
+    vessels = DatabaseVesselsRepository(session_factory)
+
+    assert ports.get_port("halifax") == PORTS[0]
+    assert vessels.get_vessel("ps-1042") == VESSELS[0]
+    assert len(vessels.list_vessels()) == len(VESSELS)
+
+
+def test_database_records_persist(session_factory: SessionFactory) -> None:
+    port_id = f"test-{uuid4().hex}"
+    record = PortRecord(
+        port_id=port_id,
+        name="Persistence Test",
+        region="Test Region",
+        country="Canada",
+        timezone="UTC",
+        location=WKTElement("POINT(-63.57 44.65)", srid=4326),
+        map_zoom=10.0,
+    )
+    with session_scope(session_factory) as session:
+        session.add(record)
+    try:
+        repository = DatabasePortsRepository(session_factory)
+        assert repository.get_port(port_id) is not None
+    finally:
+        with session_factory() as session:
+            with session.begin():
+                session.delete(session.get(PortRecord, port_id))
+
+
+def test_vessel_position_foreign_keys_are_enforced(
+    session_factory: SessionFactory,
+) -> None:
+    position = VesselPositionRecord(
+        position_id=uuid4(),
+        vessel_id="missing-vessel",
+        port_id="missing-port",
+        location=WKTElement("POINT(-63.57 44.65)", srid=4326),
+        speed_knots=1.0,
+        heading_degrees=90.0,
+        recorded_at=datetime.now(timezone.utc),
+        data_source="test",
+        is_simulated=True,
+    )
+
+    with pytest.raises(IntegrityError):
+        with session_scope(session_factory) as session:
+            session.add(position)
+
+
+def test_vessel_position_coordinate_constraints_are_enforced(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    position = VesselPositionRecord(
+        position_id=uuid4(),
+        vessel_id=VESSELS[0].id,
+        port_id=VESSELS[0].port_id,
+        location=WKTElement("POINT(-190 44)", srid=4326),
+        speed_knots=1.0,
+        heading_degrees=90.0,
+        recorded_at=datetime.now(timezone.utc),
+        data_source="test",
+        is_simulated=True,
+    )
+
+    with pytest.raises(IntegrityError):
+        with session_scope(session_factory) as session:
+            session.add(position)
+
+
+def test_spatial_positions_serialize_to_api_coordinates(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    vessel = DatabaseVesselsRepository(session_factory).get_vessel("ps-1042")
+
+    assert vessel is not None
+    assert vessel.position == VESSELS[0].position
+
+
+def test_seed_script_is_idempotent(session_factory: SessionFactory) -> None:
+    seed_demo_data(session_factory)
+    seed_demo_data(session_factory)
+    with session_factory() as session:
+        counts = (
+            session.scalar(
+                select(func.count())
+                .select_from(VesselRecord)
+                .where(VesselRecord.data_source == DATA_SOURCE)
+            ),
+            session.scalar(
+                select(func.count())
+                .select_from(VesselPositionRecord)
+                .where(VesselPositionRecord.data_source == DATA_SOURCE)
+            ),
+            session.scalar(
+                select(func.count())
+                .select_from(PortStatisticRecord)
+                .where(PortStatisticRecord.data_source == DATA_SOURCE)
+            ),
+        )
+    assert counts == (len(VESSELS), len(VESSELS), 3)
+
+
+def test_database_api_preserves_mock_data_contracts(
+    session_factory: SessionFactory,
+    migrated_engine: Engine,
+) -> None:
+    seed_demo_data(session_factory)
+    database_app = create_app(
+        settings_override=Settings(
+            repository_mode="database",
+            database_url=None,
+        ),
+        database_engine=migrated_engine,
+    )
+    with TestClient(mock_app) as mock_client, TestClient(database_app) as db_client:
+        for path in ("/ports", "/vessels", "/statistics?port_id=halifax"):
+            assert db_client.get(f"{API}{path}").json() == mock_client.get(
+                f"{API}{path}"
+            ).json()
+        status = db_client.get(f"{API}/status").json()
+
+    assert status["repositoryMode"] == "database"
+    assert status["databaseConnected"] is True
+    assert status["dataSource"] == "postgresql"

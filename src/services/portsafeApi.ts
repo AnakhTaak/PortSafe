@@ -5,6 +5,17 @@ import type {
   SimulationStatus,
   Vessel,
 } from "../types/vessel";
+import type {
+  AggregateReport,
+  ActivityPoint,
+  AnalyticsActivity,
+  AnalyticsCongestion,
+  AnalyticsMetric,
+  AnalyticsOverview,
+  AnalyticsTurnaround,
+  MetricChange,
+  VesselTypeDistribution,
+} from "../types/analytics";
 
 const apiBaseUrl = (
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1"
@@ -117,6 +128,141 @@ function isApiStatus(value: unknown): value is ApiStatus {
     && value.simulated === true;
 }
 
+function isDateString(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || typeof value === "number";
+}
+
+function isAnalyticsMetric(value: unknown): value is AnalyticsMetric {
+  return isRecord(value)
+    && isNullableNumber(value.value)
+    && typeof value.unit === "string"
+    && typeof value.sampleCount === "number"
+    && typeof value.sufficientData === "boolean"
+    && (value.note === null || typeof value.note === "string");
+}
+
+function isMetricChange(value: unknown): value is MetricChange {
+  return isRecord(value)
+    && isNullableNumber(value.previousValue)
+    && isNullableNumber(value.percentChange)
+    && typeof value.sufficientData === "boolean"
+    && (value.note === null || typeof value.note === "string");
+}
+
+function isAnalyticsOverview(value: unknown): value is AnalyticsOverview {
+  return isRecord(value)
+    && typeof value.portId === "string"
+    && isDateString(value.startDate)
+    && isDateString(value.endDate)
+    && typeof value.generatedAt === "string"
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && isAnalyticsMetric(value.vesselsObserved)
+    && isAnalyticsMetric(value.positionObservations)
+    && isAnalyticsMetric(value.arrivals)
+    && isAnalyticsMetric(value.departures)
+    && isAnalyticsMetric(value.averageTurnaroundHours)
+    && isAnalyticsMetric(value.congestionIndex)
+    && isRecord(value.periodComparison)
+    && isDateString(value.periodComparison.previousStartDate)
+    && isDateString(value.periodComparison.previousEndDate)
+    && isMetricChange(value.periodComparison.vesselsObserved)
+    && isMetricChange(value.periodComparison.arrivals)
+    && isMetricChange(value.periodComparison.departures)
+    && value.simulated === true;
+}
+
+function isActivityPoint(value: unknown): value is ActivityPoint {
+  return isRecord(value)
+    && isDateString(value.date)
+    && isNullableNumber(value.vesselsObserved)
+    && isNullableNumber(value.positionObservations)
+    && isNullableNumber(value.arrivals)
+    && isNullableNumber(value.departures)
+    && isNullableNumber(value.activeVessels)
+    && isNullableNumber(value.averageTurnaroundHours);
+}
+
+function isAnalyticsActivity(value: unknown): value is AnalyticsActivity {
+  return isRecord(value)
+    && typeof value.portId === "string"
+    && isDateString(value.startDate)
+    && isDateString(value.endDate)
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && Array.isArray(value.points)
+    && value.points.every(isActivityPoint)
+    && typeof value.sufficientData === "boolean"
+    && value.simulated === true;
+}
+
+function isVesselTypeDistribution(value: unknown): value is VesselTypeDistribution {
+  return isRecord(value)
+    && typeof value.portId === "string"
+    && isDateString(value.startDate)
+    && isDateString(value.endDate)
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && typeof value.totalVessels === "number"
+    && Array.isArray(value.items)
+    && value.items.every((item) =>
+      isRecord(item)
+      && ["Container", "Cargo", "Tanker", "Passenger", "Other"].includes(String(item.vesselType))
+      && typeof item.vesselCount === "number"
+      && typeof item.sharePercent === "number"
+    )
+    && typeof value.sufficientData === "boolean"
+    && value.simulated === true;
+}
+
+function isAnalyticsTurnaround(value: unknown): value is AnalyticsTurnaround {
+  return isRecord(value)
+    && typeof value.portId === "string"
+    && isDateString(value.startDate)
+    && isDateString(value.endDate)
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && isAnalyticsMetric(value.averageTurnaroundHours)
+    && typeof value.sufficientData === "boolean"
+    && value.simulated === true;
+}
+
+function isAnalyticsCongestion(value: unknown): value is AnalyticsCongestion {
+  return isRecord(value)
+    && typeof value.portId === "string"
+    && isDateString(value.startDate)
+    && isDateString(value.endDate)
+    && ["mock", "postgresql"].includes(String(value.dataSource))
+    && isAnalyticsMetric(value.congestionIndex)
+    && typeof value.definition === "string"
+    && typeof value.sufficientData === "boolean"
+    && value.simulated === true;
+}
+
+function isAggregateReport(value: unknown): value is AggregateReport {
+  return isRecord(value)
+    && isAnalyticsOverview(value.overview)
+    && isAnalyticsActivity(value.activity)
+    && isVesselTypeDistribution(value.vesselTypes)
+    && isAnalyticsTurnaround(value.turnaround)
+    && isAnalyticsCongestion(value.congestion)
+    && value.simulated === true;
+}
+
+function analyticsPath(
+  endpoint: string,
+  portId: string,
+  startDate: string,
+  endDate: string,
+): string {
+  const query = new URLSearchParams({
+    port_id: portId,
+    start_date: startDate,
+    end_date: endDate,
+  });
+  return `/analytics/${endpoint}?${query.toString()}`;
+}
+
 async function requestJson(
   path: string,
   method: "GET" | "POST" = "GET",
@@ -164,6 +310,43 @@ async function requestData<T>(
     throw new ApiRequestError("PortSafe API returned data with an invalid schema");
   }
   return body.data;
+}
+
+async function requestCsv(path: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl}${path}`, {
+      headers: { Accept: "text/csv" },
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Network request failed";
+    throw new ApiRequestError(`PortSafe API is unavailable: ${message}`);
+  }
+
+  if (!response.ok) {
+    let message = `PortSafe API request failed with status ${response.status}`;
+    try {
+      const body: unknown = await response.json();
+      if (
+        isRecord(body)
+        && isRecord(body.error)
+        && typeof body.error.message === "string"
+      ) {
+        message = body.error.message;
+      }
+    } catch {
+      throw new ApiRequestError(message, response.status);
+    }
+    throw new ApiRequestError(message, response.status);
+  }
+  if (
+    response.headers.get("x-portsafe-simulated") !== "true"
+    || !response.headers.get("content-type")?.includes("text/csv")
+  ) {
+    throw new ApiRequestError("PortSafe API returned an invalid simulated report");
+  }
+  return response.blob();
 }
 
 export const portsafeApi = {
@@ -227,6 +410,57 @@ export const portsafeApi = {
     (value): value is ObservationFrame[] =>
       Array.isArray(value) && value.every(isObservationFrame),
   ),
+
+  getAnalyticsOverview: (portId: string, startDate: string, endDate: string) =>
+    requestData(
+      analyticsPath("overview", portId, startDate, endDate),
+      isAnalyticsOverview,
+    ),
+
+  getAnalyticsActivity: (portId: string, startDate: string, endDate: string) =>
+    requestData(
+      analyticsPath("activity", portId, startDate, endDate),
+      isAnalyticsActivity,
+    ),
+
+  getVesselTypeDistribution: (
+    portId: string,
+    startDate: string,
+    endDate: string,
+  ) => requestData(
+    analyticsPath("vessel-types", portId, startDate, endDate),
+    isVesselTypeDistribution,
+  ),
+
+  getAnalyticsTurnaround: (
+    portId: string,
+    startDate: string,
+    endDate: string,
+  ) => requestData(
+    analyticsPath("turnaround", portId, startDate, endDate),
+    isAnalyticsTurnaround,
+  ),
+
+  getAnalyticsCongestion: (
+    portId: string,
+    startDate: string,
+    endDate: string,
+  ) => requestData(
+    analyticsPath("congestion", portId, startDate, endDate),
+    isAnalyticsCongestion,
+  ),
+
+  getAggregateReport: (portId: string, startDate: string, endDate: string) =>
+    requestData(
+      analyticsPath("report", portId, startDate, endDate),
+      isAggregateReport,
+    ),
+
+  downloadAggregateReport: (
+    portId: string,
+    startDate: string,
+    endDate: string,
+  ) => requestCsv(analyticsPath("report.csv", portId, startDate, endDate)),
 
   getVesselSocketUrl: (portId: string) => {
     const url = new URL(`${apiBaseUrl}/ws/vessels`);

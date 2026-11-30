@@ -35,6 +35,9 @@ from app.providers.repository_provider import RepositoryVesselDataProvider
 from app.repositories.database_observation_repository import (
     DatabaseVesselObservationRepository,
 )
+from app.repositories.database_analytics_repository import (
+    DatabaseAnalyticsRepository,
+)
 from app.repositories.database_repository import (
     DatabasePortsRepository,
     DatabaseVesselsRepository,
@@ -306,3 +309,69 @@ def test_database_api_preserves_mock_data_contracts(
     assert status["repositoryMode"] == "database"
     assert status["databaseConnected"] is True
     assert status["dataSource"] == "postgresql"
+
+
+def test_database_analytics_queries_are_simulated_and_port_filtered(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    repository = DatabaseAnalyticsRepository(session_factory)
+    today = datetime.now(timezone.utc).date()
+
+    halifax = repository.get_position_summary("halifax", today, today)
+    halifax_stats = repository.get_daily_port_statistics("halifax", today, today)
+    halifax_types = repository.get_vessel_type_activity("halifax", today, today)
+    saint_john = repository.get_position_summary("saint-john", today, today)
+    empty_period = repository.get_position_summary(
+        "halifax", today.replace(year=today.year - 1), today.replace(year=today.year - 1)
+    )
+
+    assert halifax.vessel_count == 10
+    assert halifax.observation_count >= 10
+    assert len(halifax_stats) == 1
+    assert halifax_stats[0].arrivals == 18
+    assert sum(item.vessel_count for item in halifax_types) == 10
+    assert saint_john.vessel_count == 1
+    assert empty_period.vessel_count == 0
+
+
+def test_database_analytics_api_and_csv_use_aggregate_responses(
+    session_factory: SessionFactory,
+    migrated_engine: Engine,
+) -> None:
+    seed_demo_data(session_factory)
+    database_app = create_app(
+        settings_override=Settings(
+            repository_mode="database",
+            database_url=None,
+            simulation_auto_start=False,
+        ),
+        database_engine=migrated_engine,
+    )
+    today = datetime.now(timezone.utc).date().isoformat()
+
+    with TestClient(database_app) as client:
+        overview = client.get(
+            f"{API}/analytics/overview",
+            params={
+                "port_id": "halifax",
+                "start_date": today,
+                "end_date": today,
+            },
+        )
+        report = client.get(
+            f"{API}/analytics/report.csv",
+            params={
+                "port_id": "halifax",
+                "start_date": today,
+                "end_date": today,
+            },
+        )
+
+    assert overview.status_code == 200
+    assert overview.json()["simulated"] is True
+    assert overview.json()["data"]["dataSource"] == "postgresql"
+    assert overview.json()["data"]["vesselsObserved"]["value"] == 10
+    assert report.status_code == 200
+    assert report.headers["x-portsafe-simulated"] == "true"
+    assert "ps-1042" not in report.text

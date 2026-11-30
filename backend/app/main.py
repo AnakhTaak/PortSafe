@@ -11,6 +11,7 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.analytics_routes import router as analytics_router
 from app.api.routes import router
 from app.api.simulation_routes import router as simulation_router
 from app.core.config import Settings, settings
@@ -35,6 +36,9 @@ from app.repositories.database_repository import (
 from app.repositories.database_observation_repository import (
     DatabaseVesselObservationRepository,
 )
+from app.repositories.database_analytics_repository import (
+    DatabaseAnalyticsRepository,
+)
 from app.repositories.interfaces import (
     PortsRepository,
     StatisticsRepository,
@@ -45,6 +49,8 @@ from app.repositories.mock_repository import (
     MockStatisticsRepository,
     MockVesselsRepository,
 )
+from app.repositories.mock_analytics_repository import MockAnalyticsRepository
+from app.services.analytics_service import AnalyticsService
 from app.services.errors import ResourceNotFoundError
 from app.services.simulation_engine import SimulationEngine
 from app.services.simulation_runtime import SimulationRuntime
@@ -84,6 +90,7 @@ def create_app(
             DatabaseStatisticsRepository(session_factory)
         )
         observation_repository = DatabaseVesselObservationRepository(session_factory)
+        analytics_repository = DatabaseAnalyticsRepository(session_factory)
         vessel_data_provider = RepositoryVesselDataProvider(
             default_vessels_repository,
             observation_repository,
@@ -124,7 +131,20 @@ def create_app(
         default_ports_repository = MockPortsRepository()
         default_vessels_repository = MockVesselsRepository()
         default_statistics_repository = MockStatisticsRepository()
+        analytics_repository = MockAnalyticsRepository(
+            default_vessels_repository,
+            default_statistics_repository,
+        )
         vessel_data_provider = RecordedDemoProvider(VESSELS)
+
+    analytics_service = AnalyticsService(
+        analytics_repository,
+        data_source=(
+            "postgresql"
+            if app_settings.repository_mode == "database"
+            else "mock"
+        ),
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
@@ -172,6 +192,7 @@ def create_app(
         if statistics_repository is not None
         else default_statistics_repository
     )
+    application.state.analytics_service = analytics_service
     application.state.vessel_data_provider = vessel_data_provider
     application.state.simulation_runtime = simulation_runtime
     application.state.simulation_interval_seconds = (
@@ -184,6 +205,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST"],
         allow_headers=["*"],
+        expose_headers=["X-PortSafe-Simulated"],
     )
 
     @application.exception_handler(StarletteHTTPException)
@@ -257,6 +279,7 @@ def create_app(
         )
 
     application.include_router(simulation_router, prefix=app_settings.api_prefix)
+    application.include_router(analytics_router, prefix=app_settings.api_prefix)
     application.include_router(router, prefix=app_settings.api_prefix)
     return application
 

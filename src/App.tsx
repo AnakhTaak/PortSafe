@@ -1,13 +1,35 @@
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import { AppSidebar } from "./components/layout/AppSidebar";
 import { TopBar } from "./components/layout/TopBar";
 import { StatsStrip } from "./components/dashboard/StatsStrip";
-import { SimulationControls } from "./components/map/SimulationControls";
-import { VesselMap } from "./components/map/VesselMap";
-import { PlaceholderPage } from "./pages/PlaceholderPage";
 import { useDashboard } from "./hooks/useDashboard";
 import type { ObservationFrame } from "./types/vessel";
 import "./styles/app.css";
+
+const SimulationControls = lazy(() =>
+  import("./components/map/SimulationControls").then((module) => ({
+    default: module.SimulationControls,
+  })));
+const VesselMap = lazy(() =>
+  import("./components/map/VesselMap").then((module) => ({
+    default: module.VesselMap,
+  })));
+const PlaceholderPage = lazy(() =>
+  import("./pages/PlaceholderPage").then((module) => ({
+    default: module.PlaceholderPage,
+  })));
+const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
+const PortOperationsPage = lazy(() => import("./pages/PortOperationsPage"));
+const ReportsPage = lazy(() => import("./pages/ReportsPage"));
+
+function PageLoading() {
+  return (
+    <div className="page-loading" role="status">
+      <span className="analytics-spinner" />
+      <span>Opening PortSafe workspace...</span>
+    </div>
+  );
+}
 
 export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -50,40 +72,60 @@ export default function App() {
           }}
           onFocusVessel={focusVessel}
         />
-        {dashboard.activePage === "Overview" ? (
-          <>
-            <StatsStrip statistics={dashboard.statistics} loading={dashboard.loading} />
-            <div className="map-workspace">
-              <VesselMap
-                port={dashboard.selectedPort}
-                vessels={playbackFrame
-                  ? playbackFrame.vessels.filter(
-                    (vessel) => vessel.portId === dashboard.selectedPort.id,
-                  )
-                  : dashboard.visibleVessels}
-                focusedVesselId={dashboard.focusedVesselId}
-                onFocusedVesselChange={dashboard.setFocusedVesselId}
-                loading={dashboard.loading}
-                connectionMode={dashboard.connectionMode}
-                lastUpdated={playbackFrame?.recordedAt ?? dashboard.lastUpdated}
-                playback={playbackFrame !== null}
-              >
-                <SimulationControls
-                  key={dashboard.selectedPort.id}
-                  portId={dashboard.selectedPort.id}
-                  status={dashboard.simulationStatus}
-                  busy={dashboard.simulationBusy}
-                  error={dashboard.simulationActionError ?? dashboard.streamError}
-                  lastUpdated={dashboard.lastUpdated}
-                  onSimulationAction={dashboard.performSimulationAction}
-                  onPlaybackChange={setPlaybackFrame}
-                />
-              </VesselMap>
-            </div>
-          </>
-        ) : (
-          <PlaceholderPage page={dashboard.activePage} />
-        )}
+        <Suspense fallback={<PageLoading />}>
+          {dashboard.activePage === "Overview" ? (
+            <>
+              <StatsStrip statistics={dashboard.statistics} loading={dashboard.loading} />
+              <div className="map-workspace">
+                <VesselMap
+                  port={dashboard.selectedPort}
+                  vessels={playbackFrame
+                    ? playbackFrame.vessels.filter(
+                      (vessel) => vessel.portId === dashboard.selectedPort.id,
+                    )
+                    : dashboard.visibleVessels}
+                  focusedVesselId={dashboard.focusedVesselId}
+                  onFocusedVesselChange={dashboard.setFocusedVesselId}
+                  loading={dashboard.loading}
+                  connectionMode={dashboard.connectionMode}
+                  lastUpdated={playbackFrame?.recordedAt ?? dashboard.lastUpdated}
+                  playback={playbackFrame !== null}
+                >
+                  <SimulationControls
+                    key={dashboard.selectedPort.id}
+                    portId={dashboard.selectedPort.id}
+                    status={dashboard.simulationStatus}
+                    busy={dashboard.simulationBusy}
+                    error={dashboard.simulationActionError ?? dashboard.streamError}
+                    lastUpdated={dashboard.lastUpdated}
+                    onSimulationAction={dashboard.performSimulationAction}
+                    onPlaybackChange={setPlaybackFrame}
+                  />
+                </VesselMap>
+              </div>
+            </>
+          ) : dashboard.activePage === "Analytics" ? (
+            <AnalyticsPage
+              ports={dashboard.ports}
+              selectedPortId={dashboard.selectedPort.id}
+              onPortChange={dashboard.setSelectedPortId}
+            />
+          ) : dashboard.activePage === "Port Operations" ? (
+            <PortOperationsPage
+              ports={dashboard.ports}
+              selectedPortId={dashboard.selectedPort.id}
+              onPortChange={dashboard.setSelectedPortId}
+            />
+          ) : dashboard.activePage === "Reports" ? (
+            <ReportsPage
+              ports={dashboard.ports}
+              selectedPortId={dashboard.selectedPort.id}
+              onPortChange={dashboard.setSelectedPortId}
+            />
+          ) : (
+            <PlaceholderPage page={dashboard.activePage} />
+          )}
+        </Suspense>
       </section>
     </main>
   );

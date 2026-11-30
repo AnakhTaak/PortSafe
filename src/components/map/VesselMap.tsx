@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Map as MapLibreMap,
   Marker,
@@ -10,7 +11,7 @@ import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { Crosshair, LocateFixed } from "lucide-react";
 import { vesselColors } from "../../data/vessels";
 import { mapStyleUrl } from "../../services/mapStyle";
-import type { Port, Vessel } from "../../types/vessel";
+import type { ConnectionMode, Port, Vessel } from "../../types/vessel";
 import { createVesselMarker } from "./VesselMarker";
 
 type Props = {
@@ -18,7 +19,11 @@ type Props = {
   vessels: Vessel[];
   focusedVesselId: string | null;
   loading: boolean;
+  connectionMode: ConnectionMode;
+  lastUpdated: string | null;
+  playback: boolean;
   onFocusedVesselChange: (id: string | null) => void;
+  children?: ReactNode;
 };
 
 setWorkerUrl(mapWorkerUrl);
@@ -27,6 +32,8 @@ type MountedMarker = {
   id: string;
   marker: Marker;
   setSelected: (selected: boolean) => void;
+  update: (vessel: Vessel) => void;
+  animationFrame: number | null;
 };
 
 export function VesselMap({
@@ -34,7 +41,11 @@ export function VesselMap({
   vessels,
   focusedVesselId,
   loading,
+  connectionMode,
+  lastUpdated,
+  playback,
   onFocusedVesselChange,
+  children,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
@@ -82,7 +93,10 @@ export function VesselMap({
 
     return () => {
       resizeObserver.disconnect();
-      markersRef.current.forEach(({ marker }) => marker.remove());
+      markersRef.current.forEach(({ marker, animationFrame }) => {
+        if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+        marker.remove();
+      });
       markersRef.current = [];
       map.remove();
       mapRef.current = null;
@@ -93,23 +107,58 @@ export function VesselMap({
     const map = mapRef.current;
     if (!map || !mapLoaded) return;
 
-    markersRef.current.forEach(({ marker }) => marker.remove());
-    markersRef.current = vessels.map((vessel) => {
-      const vesselMarker = createVesselMarker(
-        vessel,
-        () => onFocusedVesselChange(
+    const existing = new Map(markersRef.current.map((marker) => [marker.id, marker]));
+    const nextMarkers: MountedMarker[] = [];
+    vessels.forEach((vessel) => {
+      const current = existing.get(vessel.id);
+      if (current) {
+        existing.delete(vessel.id);
+        current.update(vessel);
+        if (current.animationFrame !== null) {
+          cancelAnimationFrame(current.animationFrame);
+        }
+        const start = current.marker.getLngLat();
+        const startTime = performance.now();
+        const duration = 4_800;
+        const animate = (now: number) => {
+          const progress = Math.min(1, (now - startTime) / duration);
+          const eased = 1 - (1 - progress) ** 3;
+          current.marker.setLngLat([
+            start.lng + (vessel.position[0] - start.lng) * eased,
+            start.lat + (vessel.position[1] - start.lat) * eased,
+          ]);
+          if (progress < 1) {
+            current.animationFrame = requestAnimationFrame(animate);
+          } else {
+            current.animationFrame = null;
+          }
+        };
+        current.animationFrame = requestAnimationFrame(animate);
+        nextMarkers.push(current);
+        return;
+      }
+
+      const vesselMarker = createVesselMarker(vessel, () => {
+        onFocusedVesselChange(
           focusedVesselIdRef.current === vessel.id ? null : vessel.id,
-        ),
-      );
+        );
+      });
       const marker = new Marker({ element: vesselMarker.element, anchor: "center" })
         .setLngLat(vessel.position)
         .addTo(map);
-      return {
+      nextMarkers.push({
         id: vessel.id,
         marker,
         setSelected: vesselMarker.setSelected,
-      };
+        update: vesselMarker.update,
+        animationFrame: null,
+      });
     });
+    existing.forEach(({ marker, animationFrame }) => {
+      if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+      marker.remove();
+    });
+    markersRef.current = nextMarkers;
     const zoomScale = Math.min(1.12, Math.max(0.78, 0.78 + (map.getZoom() - 6) * 0.055));
     markersRef.current.forEach(({ marker }) => {
       marker.getElement()
@@ -117,11 +166,7 @@ export function VesselMap({
         ?.style.setProperty("--zoom-scale", String(zoomScale));
     });
 
-    return () => {
-      markersRef.current.forEach(({ marker }) => marker.remove());
-      markersRef.current = [];
-    };
-  }, [mapLoaded, vessels]);
+  }, [mapLoaded, onFocusedVesselChange, vessels]);
 
   useEffect(() => {
     markersRef.current.forEach(({ id, setSelected }) => {
@@ -173,8 +218,13 @@ export function VesselMap({
         </span>
       </div>
       <div className="map-data-label">
-        <span className="map-data-indicator" />
-        {loading ? "CONNECTING TO API" : "SIMULATED POSITIONS"}
+        <span className={`map-data-indicator ${connectionMode === "offline" ? "map-data-indicator--offline" : ""}`} />
+        <span>{loading ? "CONNECTING" : playback ? "HISTORY PLAYBACK" : "SIMULATED POSITIONS"}</span>
+        <time>{lastUpdated ? new Date(lastUpdated).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }) : "—"}</time>
       </div>
       <button className="map-reset-button" type="button" onClick={resetView}>
         <LocateFixed size={15} />
@@ -195,6 +245,7 @@ export function VesselMap({
         </div>
       )}
       <div className="map-sim-stamp">DEMO ENVIRONMENT <span>·</span> NOT LIVE AIS</div>
+      {children}
     </section>
   );
 }

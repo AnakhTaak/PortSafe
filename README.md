@@ -11,9 +11,10 @@ backend/
     core/          Settings, database lifecycle, and dependency wiring
     data/          Fictional demonstration records
     models/        Pydantic API models and SQLAlchemy tables
+    providers/     Vessel-data and simulation-scenario provider interfaces
     repositories/  Repository interfaces, mock, and PostgreSQL implementations
     scripts/       Idempotent demonstration-data seeder
-    services/       Port, vessel, and statistics operations
+    services/      Port, vessel, simulation, and WebSocket operations
   migrations/      Alembic PostGIS migrations
   tests/           API, configuration, and opt-in database integration tests
 src/
@@ -26,6 +27,8 @@ docker-compose.yml PostgreSQL/PostGIS development and test databases
 ```
 
 FastAPI routes depend on repository interfaces. The default `mock` repository keeps the Phase 2 API behavior; explicit `database` mode selects SQLAlchemy/PostgreSQL repositories without changing the existing port, vessel, statistics, or error response contracts. Vessel reads use each vessel's latest recorded position. The frontend continues to use its explicitly labelled offline demonstration data if the API is unavailable or reports a degraded database.
+
+The simulation engine advances fictional vessels along predefined demonstration water routes and writes each tick to the existing PostGIS `vessel_positions` table. Deterministic UUIDs make retrying a tick idempotent. Anchored and moored vessels remain stationary. The existing schema already supports these observations, so Phase 4 adds no migration. A provider interface separates current and recorded data from REST and WebSocket routes; the scenario provider contains only local fictional paths and leaves room for future authorized providers.
 
 ## Requirements
 
@@ -45,6 +48,8 @@ cp backend/.env.example backend/.env
 The root `.env` configures Vite and the Compose services. `backend/.env` configures FastAPI. `DATABASE_URL` must use the `postgresql+psycopg://` driver, and its password must match `POSTGRES_PASSWORD`. `REPOSITORY_MODE` defaults to `mock`; set it to `database` to opt in to persistent storage. Database mode requires `DATABASE_URL`; connection errors are reported as degraded/unavailable and never trigger a mock-data fallback.
 
 Compose publishes database ports only on `127.0.0.1` by default. The upstream PostGIS tag currently publishes amd64 images; on Apple Silicon, Compose uses Docker Desktop's amd64 emulation. The example password is a placeholder for local development, not a production credential. Do not commit populated `.env` files.
+
+`SIMULATION_INTERVAL_SECONDS` sets the database-mode update interval (default `5`, valid range greater than zero through `60` seconds). `SIMULATION_AUTO_START` controls whether the simulation starts with the API (default `true`). The simulation can also be started, paused, and reset through the API or map overlay. Resetting returns vessels to the original demonstration positions and preserves recorded history.
 
 ## Backend
 
@@ -113,8 +118,25 @@ All data-bearing responses include `simulated: true`; collection and item endpoi
 | `GET /api/v1/vessels` | Fictional vessels; supports `port_id`, `search`, and `limit` |
 | `GET /api/v1/vessels/{vessel_id}` | Vessel by identifier |
 | `GET /api/v1/statistics?port_id=halifax` | Simulated statistics for a port |
+| `GET /api/v1/simulation/status` | Simulation availability, lifecycle, interval, and last update |
+| `POST /api/v1/simulation/start` | Start or resume dynamic simulation (database mode) |
+| `POST /api/v1/simulation/pause` | Pause dynamic simulation (database mode) |
+| `POST /api/v1/simulation/reset` | Reset fictional routes without deleting history |
+| `GET /api/v1/vessels/history?port_id=halifax&limit=2000` | Recorded simulated position frames for playback |
 
 Unknown resources return `404`, invalid request parameters return `422`, and database query failures return a credential-safe `503` error. Health and status report database-mode connectivity without exposing connection details.
+
+### WebSocket updates and playback
+
+The dashboard subscribes to the selected port at:
+
+```text
+ws://127.0.0.1:8000/api/v1/ws/vessels?port_id=halifax
+```
+
+Use `wss://` when the API is served over HTTPS. A connection receives an initial simulated snapshot followed by port-filtered `vessel_update` messages after each persisted simulation tick. The frontend reconnects with backoff and polls the existing vessels REST endpoint while the stream is unavailable. WebSocket failure therefore does not prevent the map from rendering.
+
+The map's compact **Playback** overlay loads stored observation frames and provides play/pause, timeline scrubbing, `0.5×`/`1×`/`2×`/`4×` playback, and a return-to-current action. History is recorded only while the database-mode simulation runs. All positions are fictional; no AIS feed or live vessel location is used.
 
 ## Frontend
 

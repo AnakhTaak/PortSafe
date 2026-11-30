@@ -4,6 +4,7 @@ import type { Vessel } from "../../types/vessel";
 type VesselMarkerElement = {
   element: HTMLDivElement;
   setSelected: (selected: boolean) => void;
+  update: (vessel: Vessel) => void;
 };
 
 export function createVesselMarker(
@@ -16,16 +17,10 @@ export function createVesselMarker(
   const button = document.createElement("button");
   button.className = "vessel-marker-button";
   button.type = "button";
-  button.setAttribute(
-    "aria-label",
-    `${vessel.name}, ${vessel.type} vessel. Focus for details.`,
-  );
   button.setAttribute("aria-expanded", "false");
 
   const direction = document.createElement("span");
   direction.className = "vessel-direction";
-  direction.style.color = vesselColors[vessel.type];
-  direction.style.setProperty("--heading", `${vessel.heading}deg`);
   direction.setAttribute("aria-hidden", "true");
 
   const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -48,18 +43,14 @@ export function createVesselMarker(
 
   const eyebrow = document.createElement("span");
   eyebrow.className = "tooltip-eyebrow";
-  eyebrow.textContent = `${vessel.type.toUpperCase()} · ${vessel.status.toUpperCase()}`;
   const name = document.createElement("strong");
   name.className = "tooltip-vessel-name";
-  name.textContent = vessel.name;
 
   const route = document.createElement("div");
   route.className = "tooltip-route";
   const speed = document.createElement("span");
-  speed.textContent = `${vessel.speedKnots.toFixed(1)} kn`;
   const separator = document.createElement("i");
   const destination = document.createElement("span");
-  destination.textContent = `To ${vessel.destination}`;
   route.append(speed, separator, destination);
 
   const arrival = document.createElement("div");
@@ -67,10 +58,25 @@ export function createVesselMarker(
   const arrivalLabel = document.createElement("span");
   arrivalLabel.textContent = "EST. ARRIVAL";
   const arrivalTime = document.createElement("strong");
-  arrivalTime.textContent = vessel.estimatedArrival;
   arrival.append(arrivalLabel, arrivalTime);
   tooltip.append(eyebrow, name, route, arrival);
   element.append(button, tooltip);
+
+  const update = (updatedVessel: Vessel) => {
+    button.setAttribute(
+      "aria-label",
+      `${updatedVessel.name}, ${updatedVessel.type} vessel. Focus for details.`,
+    );
+    direction.style.color = vesselColors[updatedVessel.type];
+    direction.style.setProperty("--heading", `${updatedVessel.heading}deg`);
+    eyebrow.textContent =
+      `${updatedVessel.type.toUpperCase()} · ${updatedVessel.status.toUpperCase()}`;
+    name.textContent = updatedVessel.name;
+    speed.textContent = `${updatedVessel.speedKnots.toFixed(1)} kn`;
+    destination.textContent = `To ${updatedVessel.destination}`;
+    arrivalTime.textContent = updatedVessel.estimatedArrival;
+  };
+  update(vessel);
 
   let hovered = false;
   let focused = false;
@@ -109,5 +115,6 @@ export function createVesselMarker(
       selected = value;
       updateVisibility();
     },
+    update,
   };
 }

@@ -48,7 +48,9 @@ export function TopBar({
                 ? `Offline demo mode. ${apiError ?? "The API is unavailable."} Local simulated data is active.`
                 : connectionMode === "connecting"
                   ? "Connecting to the PortSafe simulation API."
-                  : "Connected to the PortSafe API. All data are simulated."
+                  : connectionMode === "streaming"
+                    ? "Connected to the live simulation stream. All data are simulated."
+                    : `API connected; using REST updates. ${apiError ?? ""} All data are simulated.`
             }
             role="status"
             aria-live="polite"
@@ -59,7 +61,9 @@ export function TopBar({
                 ? "OFFLINE DEMO"
                 : connectionMode === "connecting"
                   ? "CONNECTING"
-                  : "SIMULATION"}
+                  : connectionMode === "streaming"
+                    ? "LIVE SIM"
+                    : "API FALLBACK"}
             </span>
           </div>
           {loading && <span className="topbar-loading" aria-label="Loading simulated data" />}

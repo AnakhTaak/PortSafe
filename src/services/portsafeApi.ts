@@ -1,4 +1,10 @@
-import type { Port, PortStatistics, Vessel } from "../types/vessel";
+import type {
+  ObservationFrame,
+  Port,
+  PortStatistics,
+  SimulationStatus,
+  Vessel,
+} from "../types/vessel";
 
 const apiBaseUrl = (
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1"
@@ -18,6 +24,42 @@ export class ApiRequestError extends Error {
     super(message);
     this.name = "ApiRequestError";
   }
+}
+
+function isSimulationStatus(value: unknown): value is SimulationStatus {
+  return isRecord(value)
+    && typeof value.available === "boolean"
+    && typeof value.running === "boolean"
+    && typeof value.intervalSeconds === "number"
+    && (value.lastUpdated === null || typeof value.lastUpdated === "string")
+    && (value.lastError === null || typeof value.lastError === "string")
+    && value.simulated === true;
+}
+
+function isObservationFrame(value: unknown): value is ObservationFrame {
+  return isRecord(value)
+    && typeof value.recordedAt === "string"
+    && Array.isArray(value.vessels)
+    && value.vessels.every(isVessel)
+    && value.simulated === true;
+}
+
+function isVesselStreamMessage(
+  value: unknown,
+): value is {
+  type: "snapshot" | "vessel_update";
+  portId: string;
+  recordedAt: string | null;
+  vessels: Vessel[];
+  simulated: true;
+} {
+  return isRecord(value)
+    && (value.type === "snapshot" || value.type === "vessel_update")
+    && typeof value.portId === "string"
+    && (value.recordedAt === null || typeof value.recordedAt === "string")
+    && Array.isArray(value.vessels)
+    && value.vessels.every(isVessel)
+    && value.simulated === true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -75,10 +117,14 @@ function isApiStatus(value: unknown): value is ApiStatus {
     && value.simulated === true;
 }
 
-async function requestJson(path: string): Promise<unknown> {
+async function requestJson(
+  path: string,
+  method: "GET" | "POST" = "GET",
+): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}${path}`, {
+      method,
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(8000),
     });
@@ -138,8 +184,57 @@ export const portsafeApi = {
     (value): value is Vessel[] => Array.isArray(value) && value.every(isVessel),
   ),
 
+  getVesselsForPort: (portId: string) => requestData(
+    `/vessels?port_id=${encodeURIComponent(portId)}`,
+    (value): value is Vessel[] => Array.isArray(value) && value.every(isVessel),
+  ),
+
   getStatistics: (portId: string) => requestData(
     `/statistics?port_id=${encodeURIComponent(portId)}`,
     isPortStatistics,
   ),
+
+  getSimulationStatus: () => requestJson("/simulation/status").then((value) => {
+    if (!isSimulationStatus(value)) {
+      throw new ApiRequestError("PortSafe API returned an invalid simulation status");
+    }
+    return value;
+  }),
+
+  startSimulation: () => requestJson("/simulation/start", "POST").then((value) => {
+    if (!isSimulationStatus(value)) {
+      throw new ApiRequestError("PortSafe API returned an invalid simulation status");
+    }
+    return value;
+  }),
+
+  pauseSimulation: () => requestJson("/simulation/pause", "POST").then((value) => {
+    if (!isSimulationStatus(value)) {
+      throw new ApiRequestError("PortSafe API returned an invalid simulation status");
+    }
+    return value;
+  }),
+
+  resetSimulation: () => requestJson("/simulation/reset", "POST").then((value) => {
+    if (!isSimulationStatus(value)) {
+      throw new ApiRequestError("PortSafe API returned an invalid simulation status");
+    }
+    return value;
+  }),
+
+  getVesselHistory: (portId: string, limit = 2_000) => requestData(
+    `/vessels/history?port_id=${encodeURIComponent(portId)}&limit=${limit}`,
+    (value): value is ObservationFrame[] =>
+      Array.isArray(value) && value.every(isObservationFrame),
+  ),
+
+  getVesselSocketUrl: (portId: string) => {
+    const url = new URL(`${apiBaseUrl}/ws/vessels`);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("port_id", portId);
+    return url.toString();
+  },
+
+  parseVesselStreamMessage: (value: unknown) =>
+    isVesselStreamMessage(value) ? value : null,
 };

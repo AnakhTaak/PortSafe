@@ -87,7 +87,9 @@ export function AppSidebar({
                   ? "Offline demo active"
                   : connectionMode === "connecting"
                     ? "Connecting to API"
-                    : "API operational"}
+                  : connectionMode === "streaming"
+                    ? "Live simulation stream"
+                    : "API fallback active"}
               </strong>
               <small>SIMULATED DATA</small>
             </span>

@@ -1,6 +1,6 @@
-from typing import Protocol
+from typing import Protocol, Sequence
 
-from app.models.domain import Port, PortStatistics, Vessel
+from app.models.domain import Port, PortStatistics, Vessel, VesselObservation
 
 
 class PortsRepository(Protocol):
@@ -17,3 +17,13 @@ class VesselsRepository(Protocol):
 
 class StatisticsRepository(Protocol):
     def get_statistics(self, port_id: str) -> PortStatistics | None: ...
+
+
+class VesselObservationRepository(Protocol):
+    def insert_many(self, observations: Sequence[VesselObservation]) -> int: ...
+
+    def list_observations(
+        self,
+        port_id: str,
+        limit: int,
+    ) -> list[VesselObservation]: ...

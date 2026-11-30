@@ -30,10 +30,16 @@ from app.models.orm import (
     VesselPositionRecord,
     VesselRecord,
 )
+from app.providers.demo_simulation_provider import DemoSimulationProvider
+from app.providers.repository_provider import RepositoryVesselDataProvider
+from app.repositories.database_observation_repository import (
+    DatabaseVesselObservationRepository,
+)
 from app.repositories.database_repository import (
     DatabasePortsRepository,
     DatabaseVesselsRepository,
 )
+from app.services.simulation_engine import SimulationEngine
 from app.scripts.seed_demo_data import DATA_SOURCE, seed_demo_data
 
 API = "/api/v1"
@@ -183,6 +189,75 @@ def test_spatial_positions_serialize_to_api_coordinates(
 
     assert vessel is not None
     assert vessel.position == VESSELS[0].position
+
+
+def test_simulated_positions_persist_and_form_playback_frames(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    vessels_repository = DatabaseVesselsRepository(session_factory)
+    observations_repository = DatabaseVesselObservationRepository(session_factory)
+    engine = SimulationEngine(
+        vessels_repository=vessels_repository,
+        observation_repository=observations_repository,
+        scenario_provider=DemoSimulationProvider(),
+    )
+    timestamp = datetime.now(timezone.utc)
+
+    observations = engine.step(timestamp)
+    duplicate_count = observations_repository.insert_many(observations)
+    provider = RepositoryVesselDataProvider(
+        vessels_repository,
+        observations_repository,
+    )
+    frames = provider.history_frames("halifax", 500)
+
+    assert duplicate_count == 0
+    assert frames[-1].recorded_at == timestamp
+    assert len(frames[-1].vessels) == 10
+    assert all(vessel.status in {"Under way", "At anchor", "Moored"} for vessel in frames[-1].vessels)
+
+
+def test_database_simulation_controls_publish_port_updates(
+    session_factory: SessionFactory,
+    migrated_engine: Engine,
+) -> None:
+    seed_demo_data(session_factory)
+    database_app = create_app(
+        settings_override=Settings(
+            repository_mode="database",
+            database_url=None,
+            simulation_auto_start=False,
+        ),
+        database_engine=migrated_engine,
+    )
+
+    with TestClient(database_app) as client:
+        initial_status = client.get(f"{API}/simulation/status").json()
+        with client.websocket_connect(
+            f"{API}/ws/vessels?port_id=halifax"
+        ) as websocket:
+            initial_snapshot = websocket.receive_json()
+            started = client.post(f"{API}/simulation/start").json()
+            paused = client.post(f"{API}/simulation/pause").json()
+            reset = client.post(f"{API}/simulation/reset").json()
+            update = websocket.receive_json()
+        history = client.get(
+            f"{API}/vessels/history",
+            params={"port_id": "halifax", "limit": 500},
+        ).json()
+
+    assert initial_status["available"] is True
+    assert initial_status["running"] is False
+    assert initial_snapshot["type"] == "snapshot"
+    assert started["running"] is True
+    assert paused["running"] is False
+    assert reset["running"] is False
+    assert update["type"] == "vessel_update"
+    assert update["portId"] == "halifax"
+    assert update["simulated"] is True
+    assert history["simulated"] is True
+    assert any(frame["recordedAt"] == reset["lastUpdated"] for frame in history["data"])
 
 
 def test_seed_script_is_idempotent(session_factory: SessionFactory) -> None:

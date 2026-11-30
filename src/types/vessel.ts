@@ -40,7 +40,24 @@ export type PortStatistics = {
   simulated: true;
 };
 
-export type ConnectionMode = "connecting" | "api" | "offline";
+export type ConnectionMode = "connecting" | "api" | "streaming" | "offline";
+
+export type VesselStreamMode = "connecting" | "connected" | "disconnected";
+
+export type SimulationStatus = {
+  available: boolean;
+  running: boolean;
+  intervalSeconds: number;
+  lastUpdated: string | null;
+  lastError: string | null;
+  simulated: true;
+};
+
+export type ObservationFrame = {
+  recordedAt: string;
+  vessels: Vessel[];
+  simulated: true;
+};
 
 export type DashboardPage =
   | "Overview"

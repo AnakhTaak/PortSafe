@@ -1,4 +1,6 @@
+from datetime import datetime
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -48,6 +50,29 @@ class Vessel(ApiModel):
     estimated_arrival: str = Field(min_length=1, max_length=40)
     status: Literal["Under way", "At anchor", "Moored"]
     port_id: Identifier
+
+
+class VesselObservation(ApiModel):
+    position_id: UUID
+    vessel: Vessel
+    recorded_at: datetime
+    data_source: str = Field(min_length=1, max_length=64)
+    simulated: Literal[True] = True
+
+
+class ObservationFrame(ApiModel):
+    recorded_at: datetime
+    vessels: list[Vessel]
+    simulated: Literal[True] = True
+
+
+class SimulationStatus(ApiModel):
+    available: bool
+    running: bool
+    interval_seconds: float = Field(gt=0, le=60)
+    last_updated: datetime | None = None
+    last_error: str | None = None
+    simulated: Literal[True] = True
 
 
 class PortStatistics(ApiModel):

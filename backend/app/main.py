@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 
 from fastapi import FastAPI, Request
@@ -11,17 +12,28 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.routes import router
+from app.api.simulation_routes import router as simulation_router
 from app.core.config import Settings, settings
 from app.core.database import (
     create_database_engine,
     create_session_factory,
     database_is_healthy,
 )
+from app.data.mock_data import VESSELS
+from app.models.domain import VesselObservation
 from app.models.responses import ErrorResponse
+from app.providers.demo_simulation_provider import DemoSimulationProvider
+from app.providers.repository_provider import (
+    RecordedDemoProvider,
+    RepositoryVesselDataProvider,
+)
 from app.repositories.database_repository import (
     DatabasePortsRepository,
     DatabaseStatisticsRepository,
     DatabaseVesselsRepository,
+)
+from app.repositories.database_observation_repository import (
+    DatabaseVesselObservationRepository,
 )
 from app.repositories.interfaces import (
     PortsRepository,
@@ -34,6 +46,9 @@ from app.repositories.mock_repository import (
     MockVesselsRepository,
 )
 from app.services.errors import ResourceNotFoundError
+from app.services.simulation_engine import SimulationEngine
+from app.services.simulation_runtime import SimulationRuntime
+from app.services.websocket_manager import VesselWebSocketManager
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +62,8 @@ def create_app(
 ) -> FastAPI:
     app_settings = settings_override if settings_override is not None else settings
     engine = database_engine
+    simulation_runtime: SimulationRuntime | None = None
+    websocket_manager = VesselWebSocketManager()
     if app_settings.repository_mode == "database":
         if engine is None:
             if app_settings.database_url is None:
@@ -66,18 +83,63 @@ def create_app(
         default_statistics_repository: StatisticsRepository = (
             DatabaseStatisticsRepository(session_factory)
         )
+        observation_repository = DatabaseVesselObservationRepository(session_factory)
+        vessel_data_provider = RepositoryVesselDataProvider(
+            default_vessels_repository,
+            observation_repository,
+        )
+
+        async def publish_observations(
+            observations: list[VesselObservation],
+        ) -> None:
+            grouped: dict[str, list[VesselObservation]] = {}
+            for observation in observations:
+                grouped.setdefault(observation.vessel.port_id, []).append(observation)
+            for port_id, port_observations in grouped.items():
+                frame = {
+                    "type": "vessel_update",
+                    "portId": port_id,
+                    "recordedAt": port_observations[0].recorded_at.isoformat(),
+                    "vessels": [
+                        observation.vessel.model_dump(mode="json", by_alias=True)
+                        for observation in port_observations
+                    ],
+                    "simulated": True,
+                }
+                await websocket_manager.broadcast(port_id, frame)
+
+        simulation_runtime = SimulationRuntime(
+            engine=SimulationEngine(
+                vessels_repository=default_vessels_repository,
+                observation_repository=observation_repository,
+                scenario_provider=DemoSimulationProvider(),
+                interval_seconds=app_settings.simulation_interval_seconds,
+            ),
+            interval_seconds=app_settings.simulation_interval_seconds,
+            publish=publish_observations,
+        )
     else:
         if engine is not None:
             raise ValueError("A database engine requires REPOSITORY_MODE=database")
         default_ports_repository = MockPortsRepository()
         default_vessels_repository = MockVesselsRepository()
         default_statistics_repository = MockStatisticsRepository()
+        vessel_data_provider = RecordedDemoProvider(VESSELS)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+        simulation_task: asyncio.Task[None] | None = None
+        if simulation_runtime is not None:
+            simulation_task = asyncio.create_task(simulation_runtime.run_loop())
+            if app_settings.simulation_auto_start:
+                await simulation_runtime.start()
         try:
             yield
         finally:
+            if simulation_runtime is not None:
+                simulation_runtime.stop()
+            if simulation_task is not None:
+                await asyncio.gather(simulation_task, return_exceptions=True)
             if engine is not None:
                 engine.dispose()
 
@@ -110,11 +172,17 @@ def create_app(
         if statistics_repository is not None
         else default_statistics_repository
     )
+    application.state.vessel_data_provider = vessel_data_provider
+    application.state.simulation_runtime = simulation_runtime
+    application.state.simulation_interval_seconds = (
+        app_settings.simulation_interval_seconds
+    )
+    application.state.websocket_manager = websocket_manager
     application.add_middleware(
         CORSMiddleware,
         allow_origins=app_settings.cors_origin_list,
         allow_credentials=False,
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=["*"],
     )
 
@@ -188,6 +256,7 @@ def create_app(
             },
         )
 
+    application.include_router(simulation_router, prefix=app_settings.api_prefix)
     application.include_router(router, prefix=app_settings.api_prefix)
     return application
 

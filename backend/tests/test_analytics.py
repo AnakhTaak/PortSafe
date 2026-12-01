@@ -240,7 +240,9 @@ def test_csv_report_is_aggregate_and_identifies_simulated_data() -> None:
 
     assert response.status_code == 200
     assert response.headers["x-portsafe-simulated"] == "true"
-    assert response.headers["access-control-expose-headers"] == "X-PortSafe-Simulated"
+    assert response.headers["access-control-expose-headers"] == (
+        "X-PortSafe-Simulated, X-PortSafe-Data-Mode"
+    )
     assert "PortSafe simulated aggregate report" in response.text
     assert "No individual vessel trajectories" in response.text
     assert "ps-1042" not in response.text

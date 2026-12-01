@@ -67,6 +67,7 @@ export function AppSidebar({
             key={label}
             type="button"
             title={collapsed ? label : undefined}
+            aria-label={label}
             aria-current={activePage === label ? "page" : undefined}
             onClick={() => onNavigate(label)}
           >

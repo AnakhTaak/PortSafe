@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.analytics_routes import router as analytics_router
+from app.api.environmental_routes import router as environmental_router
 from app.api.routes import router
 from app.api.simulation_routes import router as simulation_router
 from app.core.config import Settings, settings
@@ -24,6 +25,10 @@ from app.data.mock_data import VESSELS
 from app.models.domain import VesselObservation
 from app.models.responses import ErrorResponse
 from app.providers.demo_simulation_provider import DemoSimulationProvider
+from app.providers.aishub_traffic import AISHubAggregateTrafficProvider
+from app.providers.dfo_tides import DFOTidesProvider
+from app.providers.eccc_weather import ECCCWeatherProvider
+from app.providers.http_client import UrllibJsonHttpClient
 from app.providers.repository_provider import (
     RecordedDemoProvider,
     RepositoryVesselDataProvider,
@@ -39,6 +44,9 @@ from app.repositories.database_observation_repository import (
 from app.repositories.database_analytics_repository import (
     DatabaseAnalyticsRepository,
 )
+from app.repositories.database_environmental_repository import (
+    DatabaseEnvironmentalDataRepository,
+)
 from app.repositories.interfaces import (
     PortsRepository,
     StatisticsRepository,
@@ -50,7 +58,11 @@ from app.repositories.mock_repository import (
     MockVesselsRepository,
 )
 from app.repositories.mock_analytics_repository import MockAnalyticsRepository
+from app.repositories.mock_environmental_repository import (
+    MockEnvironmentalDataRepository,
+)
 from app.services.analytics_service import AnalyticsService
+from app.services.environmental_service import OfficialEnvironmentalService
 from app.services.errors import ResourceNotFoundError
 from app.services.simulation_engine import SimulationEngine
 from app.services.simulation_runtime import SimulationRuntime
@@ -91,6 +103,9 @@ def create_app(
         )
         observation_repository = DatabaseVesselObservationRepository(session_factory)
         analytics_repository = DatabaseAnalyticsRepository(session_factory)
+        environmental_repository = DatabaseEnvironmentalDataRepository(
+            session_factory
+        )
         vessel_data_provider = RepositoryVesselDataProvider(
             default_vessels_repository,
             observation_repository,
@@ -135,6 +150,7 @@ def create_app(
             default_vessels_repository,
             default_statistics_repository,
         )
+        environmental_repository = MockEnvironmentalDataRepository()
         vessel_data_provider = RecordedDemoProvider(VESSELS)
 
     analytics_service = AnalyticsService(
@@ -144,6 +160,26 @@ def create_app(
             if app_settings.repository_mode == "database"
             else "mock"
         ),
+    )
+    official_http_client = UrllibJsonHttpClient(
+        timeout_seconds=app_settings.official_data_timeout_seconds,
+    )
+    official_environmental_service = OfficialEnvironmentalService(
+        repository=environmental_repository,
+        weather_provider=ECCCWeatherProvider(official_http_client),
+        water_level_provider=DFOTidesProvider(official_http_client),
+        cache_seconds=app_settings.official_data_cache_seconds,
+        enabled=app_settings.official_data_enabled,
+        aggregate_traffic_provider=AISHubAggregateTrafficProvider(
+            official_http_client,
+            (
+                app_settings.aishub_api_key.get_secret_value()
+                if app_settings.aishub_api_key is not None
+                else None
+            ),
+            enabled=app_settings.aishub_enabled,
+        ),
+        traffic_cache_seconds=app_settings.current_traffic_cache_seconds,
     )
 
     @asynccontextmanager
@@ -167,8 +203,9 @@ def create_app(
         title=app_settings.app_name,
         version="1.0.0",
         description=(
-            "PortSafe demonstration API. All port, vessel and statistics data "
-            "are fictional and simulated."
+            "PortSafe API with explicitly simulated vessel data and separately "
+            "attributed official Canadian weather and water-level sources. "
+            "No live vessel feeds are used."
         ),
         lifespan=lifespan,
     )
@@ -193,6 +230,9 @@ def create_app(
         else default_statistics_repository
     )
     application.state.analytics_service = analytics_service
+    application.state.official_environmental_service = (
+        official_environmental_service
+    )
     application.state.vessel_data_provider = vessel_data_provider
     application.state.simulation_runtime = simulation_runtime
     application.state.simulation_interval_seconds = (
@@ -205,7 +245,10 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST"],
         allow_headers=["*"],
-        expose_headers=["X-PortSafe-Simulated"],
+        expose_headers=[
+            "X-PortSafe-Simulated",
+            "X-PortSafe-Data-Mode",
+        ],
     )
 
     @application.exception_handler(StarletteHTTPException)
@@ -279,6 +322,7 @@ def create_app(
         )
 
     application.include_router(simulation_router, prefix=app_settings.api_prefix)
+    application.include_router(environmental_router, prefix=app_settings.api_prefix)
     application.include_router(analytics_router, prefix=app_settings.api_prefix)
     application.include_router(router, prefix=app_settings.api_prefix)
     return application

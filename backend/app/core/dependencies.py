@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from app.services.analytics_service import AnalyticsService
+from app.services.environmental_service import OfficialEnvironmentalService
 from app.repositories.interfaces import (
     PortsRepository,
     StatisticsRepository,
@@ -27,6 +28,12 @@ def get_statistics_repository(request: Request) -> StatisticsRepository:
 
 def get_analytics_service(request: Request) -> AnalyticsService:
     return request.app.state.analytics_service
+
+
+def get_official_environmental_service(
+    request: Request,
+) -> OfficialEnvironmentalService:
+    return request.app.state.official_environmental_service
 
 
 def get_port_service(

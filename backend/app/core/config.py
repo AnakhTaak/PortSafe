@@ -13,6 +13,12 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     simulation_interval_seconds: float = Field(default=5.0, gt=0, le=60)
     simulation_auto_start: bool = True
+    official_data_enabled: bool = True
+    official_data_cache_seconds: int = Field(default=300, ge=30, le=3600)
+    official_data_timeout_seconds: float = Field(default=8.0, gt=0, le=30)
+    aishub_api_key: SecretStr | None = None
+    aishub_enabled: bool = False
+    current_traffic_cache_seconds: int = Field(default=60, ge=60, le=3600)
 
     model_config = SettingsConfigDict(
         env_file=Path(__file__).resolve().parents[2] / ".env",

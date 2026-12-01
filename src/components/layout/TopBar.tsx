@@ -1,5 +1,6 @@
 import { Bell, ChevronDown, UserRound } from "lucide-react";
 import type { ConnectionMode, Port, Vessel } from "../../types/vessel";
+import type { DataMode } from "../../types/environmental";
 import { VesselSearch } from "../ui/VesselSearch";
 import { PortSelector } from "../ui/PortSelector";
 
@@ -9,9 +10,11 @@ type Props = {
   vessels: Vessel[];
   focusedVessel: Vessel | null;
   connectionMode: ConnectionMode;
+  dataMode: DataMode;
   apiError: string | null;
   loading: boolean;
   onPortChange: (portId: string) => void;
+  onDataModeChange: (mode: DataMode) => void;
   onFocusVessel: (id: string) => void;
 };
 
@@ -21,9 +24,11 @@ export function TopBar({
   vessels,
   focusedVessel,
   connectionMode,
+  dataMode,
   apiError,
   loading,
   onPortChange,
+  onDataModeChange,
   onFocusVessel,
 }: Props) {
   return (
@@ -40,6 +45,24 @@ export function TopBar({
             selectedPort={selectedPort}
             onChange={onPortChange}
           />
+          <button
+            className={`data-mode-toggle data-mode-toggle--${dataMode}`}
+            type="button"
+            title={`Data mode: ${dataMode === "simulation" ? "Simulation" : "Official public sources"}. Vessel positions remain simulated in both modes.`}
+            aria-label={`Data mode is ${dataMode}. Switch to ${dataMode === "simulation" ? "official public data" : "simulation data"}. Vessel positions remain simulated.`}
+            aria-pressed={dataMode === "official"}
+            onClick={() => onDataModeChange(
+              dataMode === "simulation" ? "official" : "simulation",
+            )}
+          >
+            <span className="data-mode-dot" />
+            <span className="data-mode-label--desktop">
+              {dataMode === "simulation" ? "SIMULATION" : "OFFICIAL DATA"}
+            </span>
+            <span className="data-mode-label--mobile">
+              {dataMode === "simulation" ? "SIM" : "OFF"}
+            </span>
+          </button>
           <div
             className={`simulation-pill simulation-pill--${connectionMode}`}
             title={apiError ?? "All vessel and statistics data are simulated."}

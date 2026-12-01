@@ -9,6 +9,8 @@ import {
   YAxis,
 } from "recharts";
 import { Activity, Anchor, MapPinned, Ship } from "lucide-react";
+import { OfficialEnvironmentPanel } from "../components/official/OfficialEnvironmentPanel";
+import { OfficialDataFilters } from "../components/official/OfficialDataFilters";
 import {
   AnalyticsFilters,
   AnalyticsPanel,
@@ -17,11 +19,14 @@ import {
 } from "../components/analytics/AnalyticsComponents";
 import { useAggregateReport } from "../hooks/useAggregateReport";
 import { useDateRange } from "../hooks/useDateRange";
+import { useOfficialEnvironment } from "../hooks/useOfficialEnvironment";
+import type { DataMode } from "../types/environmental";
 import type { Port } from "../types/vessel";
 
 type Props = {
   ports: Port[];
   selectedPortId: string;
+  dataMode: DataMode;
   onPortChange: (portId: string) => void;
 };
 
@@ -51,7 +56,18 @@ function displayMetric(
     : "Insufficient data";
 }
 
-export function PortOperationsPage({ ports, selectedPortId, onPortChange }: Props) {
+export function PortOperationsPage(props: Props) {
+  if (props.dataMode === "official") {
+    return <OfficialPortOperationsPage {...props} />;
+  }
+  return <SimulationPortOperationsPage {...props} />;
+}
+
+function SimulationPortOperationsPage({
+  ports,
+  selectedPortId,
+  onPortChange,
+}: Props) {
   const range = useDateRange();
   const [comparisonSelection, setComparisonSelection] = useState("");
   const port = ports.find((item) => item.id === selectedPortId);
@@ -186,6 +202,48 @@ export function PortOperationsPage({ ports, selectedPortId, onPortChange }: Prop
           </div>
         </>
       )}
+    </main>
+  );
+}
+
+function OfficialPortOperationsPage({
+  ports,
+  selectedPortId,
+  onPortChange,
+}: Props) {
+  const port = ports.find((item) => item.id === selectedPortId);
+  const environment = useOfficialEnvironment(selectedPortId, true);
+
+  return (
+    <main className="content-page operations-page" aria-labelledby="operations-title">
+      <header className="content-page-heading">
+        <div>
+          <span className="page-eyebrow">PORT CONDITIONS</span>
+          <h1 id="operations-title">Port Operations</h1>
+          <p>Official local weather and nearby DFO water-level readings for the selected port.</p>
+        </div>
+        <span className="official-mode-badge"><span /> OFFICIAL PUBLIC DATA</span>
+      </header>
+      <OfficialDataFilters
+        ports={ports}
+        selectedPortId={selectedPortId}
+        onPortChange={onPortChange}
+        note="Environmental observations only · vessel and port-call activity is not sourced here."
+      />
+      {port && (
+        <section className="port-info-strip" aria-label="Port reference information">
+          <div className="port-info-icon"><MapPinned size={18} /></div>
+          <div><span>PORT</span><strong>{port.name}</strong></div>
+          <div><span>REGION</span><strong>{port.region}</strong></div>
+          <div><span>REFERENCE POSITION</span><strong>{port.position[1].toFixed(3)}°, {Math.abs(port.position[0]).toFixed(3)}° {port.position[0] < 0 ? "W" : "E"}</strong></div>
+        </section>
+      )}
+      <OfficialEnvironmentPanel state={environment} />
+      <p className="official-coverage-note">
+        No official port-call or berth occupancy feed is connected. Operational
+        vessel counts, arrivals, departures, and turnaround estimates are
+        intentionally omitted in Official Data mode.
+      </p>
     </main>
   );
 }

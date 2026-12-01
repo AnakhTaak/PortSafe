@@ -1,6 +1,6 @@
 import os
 from collections.abc import Generator
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,7 +9,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from geoalchemy2.elements import WKTElement
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import make_url
 
@@ -25,6 +25,8 @@ from app.data.mock_data import PORTS, VESSELS
 from app.main import app as mock_app
 from app.main import create_app
 from app.models.orm import (
+    ExternalDataSnapshotRecord,
+    ExternalProviderStatusRecord,
     PortRecord,
     PortStatisticRecord,
     VesselPositionRecord,
@@ -38,12 +40,20 @@ from app.repositories.database_observation_repository import (
 from app.repositories.database_analytics_repository import (
     DatabaseAnalyticsRepository,
 )
+from app.repositories.database_environmental_repository import (
+    DatabaseEnvironmentalDataRepository,
+)
 from app.repositories.database_repository import (
     DatabasePortsRepository,
     DatabaseVesselsRepository,
 )
 from app.services.simulation_engine import SimulationEngine
 from app.scripts.seed_demo_data import DATA_SOURCE, seed_demo_data
+from app.scripts.seed_demo_analytics import (
+    DATA_SOURCE as HISTORY_DATA_SOURCE,
+    seed_demo_analytics,
+)
+from app.providers.environmental import Snapshot
 
 API = "/api/v1"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -107,6 +117,9 @@ def test_migrations_can_be_rolled_back_and_reapplied(migrated_engine: Engine) ->
         assert connection.execute(
             select(func.to_regclass("public.ports"))
         ).scalar_one() == "ports"
+        assert connection.execute(
+            select(func.to_regclass("public.external_data_snapshots"))
+        ).scalar_one() == "external_data_snapshots"
 
 
 def test_database_repository_retrieves_seeded_ports_and_vessels(
@@ -285,6 +298,97 @@ def test_seed_script_is_idempotent(session_factory: SessionFactory) -> None:
             ),
         )
     assert counts == (len(VESSELS), len(VESSELS), 3)
+
+
+def test_30_day_analytics_seed_is_deterministic_and_idempotent(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    seed_demo_analytics(session_factory, date(2026, 12, 1))
+
+    def seeded_counts() -> tuple[int, int]:
+        with session_factory() as session:
+            return (
+                session.scalar(
+                    select(func.count())
+                    .select_from(VesselPositionRecord)
+                    .where(VesselPositionRecord.data_source == HISTORY_DATA_SOURCE)
+                )
+                or 0,
+                session.scalar(
+                    select(func.count())
+                    .select_from(PortStatisticRecord)
+                    .where(PortStatisticRecord.data_source == HISTORY_DATA_SOURCE)
+                )
+                or 0,
+            )
+
+    first_counts = seeded_counts()
+    seed_demo_analytics(session_factory, date(2026, 12, 1))
+    second_counts = seeded_counts()
+
+    assert first_counts == (30 * len(VESSELS), 30 * len(PORTS))
+    assert second_counts == first_counts
+    with session_factory() as session:
+        assert session.scalar(
+            select(func.count())
+            .select_from(VesselPositionRecord)
+            .where(
+                VesselPositionRecord.data_source == HISTORY_DATA_SOURCE,
+                VesselPositionRecord.is_simulated.is_(True),
+            )
+        ) == first_counts[0]
+
+
+def test_official_snapshot_and_provider_status_persist(
+    session_factory: SessionFactory,
+) -> None:
+    seed_demo_data(session_factory)
+    repository = DatabaseEnvironmentalDataRepository(session_factory)
+    port_id = "halifax"
+    dataset_code = f"test-{uuid4().hex}"
+    now = datetime.now(timezone.utc)
+    snapshot = Snapshot(
+        payload={"availability": "available", "simulated": False},
+        retrieved_at=now,
+        observed_at=now,
+    )
+    repository.save_snapshot(port_id, "eccc", dataset_code, snapshot)
+    loaded = repository.get_snapshot(port_id, "eccc", dataset_code)
+    assert loaded is not None
+    assert loaded.payload == snapshot.payload
+    assert loaded.retrieved_at == now
+
+    repository.save_provider_status(
+        {
+            "provider_id": "test-provider",
+            "name": "Test official provider",
+            "status": "available",
+            "last_checked_at": now,
+            "last_success_at": now,
+            "data_updated_at": now,
+            "message": None,
+            "attribution": "Test attribution",
+            "source_url": "https://example.test/data",
+            "is_simulated": False,
+        }
+    )
+    status = repository.get_provider_status("test-provider")
+    assert status is not None
+    assert status["status"] == "available"
+    assert status["simulated"] is False
+
+    with session_scope(session_factory) as session:
+        session.execute(
+            delete(ExternalDataSnapshotRecord).where(
+                ExternalDataSnapshotRecord.dataset_code == dataset_code
+            )
+        )
+        session.execute(
+            delete(ExternalProviderStatusRecord).where(
+                ExternalProviderStatusRecord.provider_id == "test-provider"
+            )
+        )
 
 
 def test_database_api_preserves_mock_data_contracts(

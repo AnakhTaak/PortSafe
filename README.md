@@ -1,6 +1,6 @@
 # PortSafe
 
-PortSafe is a map-first maritime operations demo. Port, vessel, position, and statistics records are fictional and explicitly simulated; the project does not use live AIS data.
+PortSafe is a map-first maritime operations demo. Vessel positions and port-activity statistics are fictional and explicitly simulated; the project does not use live AIS data. An optional Official Data mode separately retrieves attributed Canadian weather and water-level information from ECCC and DFO.
 
 ## Architecture
 
@@ -11,27 +11,30 @@ backend/
     core/          Settings, database lifecycle, and dependency wiring
     data/          Fictional demonstration records
     models/        Pydantic API models and SQLAlchemy tables
-    providers/     Vessel-data and simulation-scenario provider interfaces
-    repositories/  Analytics, vessel, and PostgreSQL/mock repository implementations
+    providers/     Vessel, simulation, ECCC weather, and DFO tide adapters
+    repositories/  Analytics, environmental snapshots, and PostgreSQL/mock repositories
     scripts/       Idempotent demonstration-data seeder
-    services/      Analytics, port, vessel, simulation, and WebSocket operations
-  migrations/      Alembic PostGIS migrations
+    services/      Analytics, environmental data, simulation, and WebSocket operations
+  migrations/      Alembic PostGIS and official-source snapshot migrations
   tests/           API, configuration, and opt-in database integration tests
 src/
   components/      Layout, dashboard, map, analytics, and UI components
   data/            Local fallback records and vessel styling
   hooks/           Dashboard state, date filters, and analytics data loading
-  pages/           Lazy-loaded Analytics, Port Operations, and Reports pages
-  services/        Typed API client and offline demo fallback
+  pages/           Lazy-loaded Analytics, Port Operations, Reports, and Weather pages
+  services/        Typed API clients and offline demo fallback
   types/           Frontend data contracts
+docs/              Provider and data-source research
 docker-compose.yml PostgreSQL/PostGIS development and test databases
 ```
 
 FastAPI routes depend on repository interfaces. The default `mock` repository keeps the Phase 2 API behavior; explicit `database` mode selects SQLAlchemy/PostgreSQL repositories without changing the existing port, vessel, statistics, or error response contracts. Vessel reads use each vessel's latest recorded position. The frontend continues to use its explicitly labelled offline demonstration data if the API is unavailable or reports a degraded database.
 
-The simulation engine advances fictional vessels along predefined demonstration water routes and writes each tick to the existing PostGIS `vessel_positions` table. Deterministic UUIDs make retrying a tick idempotent. Anchored and moored vessels remain stationary. The existing schema already supports these observations, so Phase 4 adds no migration. A provider interface separates current and recorded data from REST and WebSocket routes; the scenario provider contains only local fictional paths and leaves room for future authorized providers.
+The simulation engine advances fictional vessels along predefined demonstration water routes and writes each tick to the PostGIS `vessel_positions` table. Deterministic UUIDs make retrying a tick idempotent. Anchored and moored vessels remain stationary. A provider interface separates current and recorded data from REST and WebSocket routes; the scenario provider contains only local fictional paths and leaves room for future authorized providers.
 
-Phase 5 analytics are implemented as a separate service and repository interface. Database mode aggregates simulated `vessel_positions` and `port_statistics` rows in PostgreSQL; mock mode derives a current-day snapshot from the existing fictional repositories and does not invent a historical series. The existing `(port_id, recorded_at)` indexes support the date-filtered queries, so no additional migration or index is needed.
+Simulation analytics are calculated by separate services and repository interfaces. Database mode aggregates simulated `vessel_positions` and `port_statistics` rows in PostgreSQL; mock mode does not invent a historical series. The optional 30-day history seeder creates deterministic, explicitly simulated records with insert-only conflict handling.
+
+Official environmental data follows a separate path: ECCC provides nearby current weather and marine forecasts, and DFO IWLS provides observed water levels, predictions, and high/low predictions for configured stations. Provider adapters normalize source payloads, a service applies caching and freshness rules, and a repository stores the latest normalized snapshots and provider status in database mode. Mock mode uses an in-memory cache. Provider outages never fall back to simulated conditions; cached official data is returned only with an explicit stale status and source timestamp. The `external_data_snapshots` and `external_provider_status` tables are introduced by migration `20261201_0002`.
 
 ## Requirements
 
@@ -53,6 +56,10 @@ The root `.env` configures Vite and the Compose services. `backend/.env` configu
 Compose publishes database ports only on `127.0.0.1` by default. The upstream PostGIS tag currently publishes amd64 images; on Apple Silicon, Compose uses Docker Desktop's amd64 emulation. The example password is a placeholder for local development, not a production credential. Do not commit populated `.env` files.
 
 `SIMULATION_INTERVAL_SECONDS` sets the database-mode update interval (default `5`, valid range greater than zero through `60` seconds). `SIMULATION_AUTO_START` controls whether the simulation starts with the API (default `true`). The simulation can also be started, paused, and reset through the API or map overlay. Resetting returns vessels to the original demonstration positions and preserves recorded history.
+
+`OFFICIAL_DATA_ENABLED` controls requests to ECCC and DFO (default `true`). `OFFICIAL_DATA_CACHE_SECONDS` sets the normalized snapshot cache lifetime (default `300`, valid range `30`–`3600` seconds), and `OFFICIAL_DATA_TIMEOUT_SECONDS` sets each source request timeout (default `8`). The adapters use public endpoints and require no API keys.
+
+`AISHUB_ENABLED` enables the optional licensed aggregate-current-traffic adapter (default `false`). `AISHUB_API_KEY` is a backend-only AISHub member key and must not be exposed to Vite or committed. `CURRENT_TRAFFIC_CACHE_SECONDS` defaults to `60`, matching AISHub's documented one-request-per-minute API limit. AISHub requires the operator to share a qualifying receiver feed and grant the account API-key access.
 
 ## Backend
 
@@ -94,7 +101,19 @@ python -m app.scripts.seed_demo_data
 uvicorn app.main:app --reload
 ```
 
-The seed command is idempotent and marks all inserted rows as simulated. The default migration creates PostGIS and the initial `ports`, `vessels`, `vessel_positions`, and `port_statistics` tables.
+The seed command is idempotent and marks all inserted rows as simulated. The initial migration creates PostGIS and the `ports`, `vessels`, `vessel_positions`, and `port_statistics` tables. Apply the latest migration before starting database mode; it adds tables for official-source snapshots and health.
+
+To add the reproducible 30-day simulated analytics sample after the base demo seed:
+
+```bash
+cd backend
+source .venv/bin/activate
+python -m app.scripts.seed_demo_analytics
+# Optional deterministic anchor date:
+python -m app.scripts.seed_demo_analytics --as-of 2026-12-01
+```
+
+The script requires `REPOSITORY_MODE=database`. It uses deterministic IDs and `ON CONFLICT DO NOTHING`; it does not overwrite existing positions or statistics. All generated records use `data_source=portsafe-demo-history` and `is_simulated=true`.
 
 Alembic commands run from `backend/`:
 
@@ -110,7 +129,7 @@ The API listens at `http://127.0.0.1:8000`; interactive OpenAPI documentation is
 
 ### API endpoints
 
-All data-bearing responses include `simulated: true`; collection and item endpoints wrap records in `data`.
+Simulation and analytics endpoints identify records with `simulated: true`; collection and item endpoints wrap records in `data`. Official environmental endpoints use `dataMode: "official"` and `simulated: false`, and include provider status and attribution.
 
 | Method and path | Description |
 | --- | --- |
@@ -133,8 +152,26 @@ All data-bearing responses include `simulated: true`; collection and item endpoi
 | `GET /api/v1/analytics/congestion` | Relative demonstration congestion index |
 | `GET /api/v1/analytics/report` | Aggregate report preview |
 | `GET /api/v1/analytics/report.csv` | Download aggregate CSV; contains no vessel trajectories |
+| `GET /api/v1/environmental/weather/{port_id}` | ECCC current local conditions, forecast, marine outlook, and warnings |
+| `GET /api/v1/environmental/tides/{port_id}?days=7` | DFO observed water levels and predictions (`days` 1–7) |
+| `GET /api/v1/environmental/providers/status` | Provider availability, last check, source freshness, and attribution |
+| `GET /api/v1/environmental/traffic/{port_id}` | Licensed aggregate commercial vessel counts; no individual positions |
+| `GET /api/v1/environmental/report.csv?port_id=halifax&days=7` | Official environmental observations and predictions with attribution; no vessel tracks |
 
 Unknown resources return `404`, invalid request parameters return `422`, and database query failures return a credential-safe `503` error. Health and status report database-mode connectivity without exposing connection details.
+
+### Official Data mode and source limitations
+
+The top-bar mode selector switches Analytics, Port Operations, Reports, and Weather between the existing simulated records and public environmental data. The Overview map and its traffic statistics remain simulated in both modes. The official endpoints are separate and do not call an AIS or commercial vessel feed.
+
+- ECCC observations come from its public, marked experimental `citypageweather-realtime` collection; the closest returned station with a timestamp is displayed with its distance from the port. Marine forecasts, wave summaries, and warning names/statuses come from `marineweather-realtime`. Warning wording/status is shown as supplied by ECCC. See the [Canadian Open Government Licence](https://open.canada.ca/en/open-government-licence-canada) and preserve ECCC attribution.
+- DFO station IDs are resolved from official station metadata: Halifax `00490`, Saint John `00065`, and Vancouver `07735`. The API returns `wlo` official observations, `wlp` water-level predictions, and `wlp-hilo` high/low predictions in metres. The source's available history for the selected time series limits the interface to seven days.
+- Current commercial counts are available only through the optional AISHub aggregate adapter. The provider request is area-bounded for Halifax, Saint John, or Vancouver, and the backend immediately deduplicates and aggregates ship-type/navigation categories. Individual MMSI values, names, coordinates, and tracks are discarded and never returned or persisted. The source is rate-limited to one request per minute, and the backend caches aggregate snapshots for at least 60 seconds.
+- DFO's API documents its [API licence](https://www.tides.gc.ca/en/licence-agreement) and [terms of service](https://www.dfo-mpo.gc.ca/terms-avis/terms-conditions-avis-eng.htm); review those terms before redistributing source data.
+- Provider status distinguishes `not_checked`, `available`, `partial`, `stale`, and `unavailable`. Weather/tide observations older than six hours are marked stale. Each response includes retrieval time, source observation time, provider status, and attribution. Snapshot cache lifetime is configurable; database mode persists the latest normalized snapshots and provider health, while mock mode caches in memory.
+- When a source fails, PortSafe shows a structured unavailable response or explicitly stale cached source data. It never substitutes simulated weather/tides or labels a stale observation as current.
+- Official public APIs do not provide a comparable real-time port-call, berth occupancy, arrival/departure, or turnaround dataset for these three ports. Those activity metrics are therefore omitted in Official Data mode; simulation mode remains explicitly simulated. No annual cargo throughput is shown until a consistently scoped, licensed official data source is verified for each selected port.
+- Current commercial provider research and procurement caveats are in [docs/commercial-provider-comparison.md](./docs/commercial-provider-comparison.md).
 
 Analytics routes accept `port_id`, `start_date`, and `end_date` (`YYYY-MM-DD`). Dates are inclusive UTC calendar days; omitted dates default to the most recent 30 days through today. Reversed, future-ending, and longer-than-366-day periods return `422`. Unknown ports return `404`.
 
@@ -172,7 +209,7 @@ npm run dev
 
 `VITE_API_BASE_URL` sets the API root and defaults to `http://127.0.0.1:8000/api/v1`. The dashboard continues in labelled offline demo mode when the backend is unreachable or degraded. An internet connection is required for Carto/OpenStreetMap basemap tiles.
 
-Analytics, Port Operations, and Reports are separate lazy-loaded workspaces; Recharts is loaded only when one of the analytics pages is visited. The map component and MapLibre code are also dynamically imported. The entry bundle is smaller, but the map remains the default primary view and must load its MapLibre chunk to render.
+Analytics, Port Operations, Reports, and Weather are separate lazy-loaded workspaces; Recharts and official environmental views are loaded only when needed. The map component and MapLibre code are also dynamically imported. The entry bundle remains smaller than the original build; MapLibre itself is still a large on-demand dependency and is reported as a build chunk warning rather than hidden by increasing the warning threshold.
 
 ## Tests and verification
 

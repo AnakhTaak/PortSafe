@@ -13,9 +13,12 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
+    UniqueConstraint,
     Uuid,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -192,3 +195,64 @@ class PortStatisticRecord(Base):
     )
     data_source: Mapped[str] = mapped_column(String(64), nullable=False)
     is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class ExternalDataSnapshotRecord(Base):
+    __tablename__ = "external_data_snapshots"
+    __table_args__ = (
+        UniqueConstraint(
+            "port_id",
+            "provider_id",
+            "dataset_code",
+            name="uq_external_snapshot_port_provider_dataset",
+        ),
+        CheckConstraint(
+            "is_simulated = false",
+            name="ck_external_snapshot_is_official",
+        ),
+        Index(
+            "ix_external_snapshot_port_retrieved",
+            "port_id",
+            "retrieved_at",
+        ),
+    )
+
+    snapshot_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    port_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("ports.port_id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    provider_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    dataset_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    retrieved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class ExternalProviderStatusRecord(Base):
+    __tablename__ = "external_provider_status"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('not_checked', 'available', 'partial', 'stale', 'unavailable')",
+            name="ck_external_provider_status_value",
+        ),
+        CheckConstraint(
+            "is_simulated = false",
+            name="ck_external_provider_status_is_official",
+        ),
+    )
+
+    provider_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    message: Mapped[str | None] = mapped_column(Text)
+    attribution: Mapped[str] = mapped_column(String(240), nullable=False)
+    source_url: Mapped[str] = mapped_column(String(300), nullable=False)
+    is_simulated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

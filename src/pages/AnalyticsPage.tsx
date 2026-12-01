@@ -15,6 +15,8 @@ import {
   YAxis,
 } from "recharts";
 import { Activity, Anchor, ArrowDownToLine, ArrowUpFromLine, Clock3, Ship } from "lucide-react";
+import { OfficialEnvironmentPanel } from "../components/official/OfficialEnvironmentPanel";
+import { OfficialDataFilters } from "../components/official/OfficialDataFilters";
 import {
   AnalyticsFilters,
   AnalyticsPanel,
@@ -23,11 +25,14 @@ import {
 } from "../components/analytics/AnalyticsComponents";
 import { useAggregateReport } from "../hooks/useAggregateReport";
 import { useDateRange } from "../hooks/useDateRange";
+import { useOfficialEnvironment } from "../hooks/useOfficialEnvironment";
+import type { DataMode } from "../types/environmental";
 import type { Port } from "../types/vessel";
 
 type Props = {
   ports: Port[];
   selectedPortId: string;
+  dataMode: DataMode;
   onPortChange: (portId: string) => void;
 };
 
@@ -55,7 +60,18 @@ function dayLabel(value: string): string {
   });
 }
 
-export function AnalyticsPage({ ports, selectedPortId, onPortChange }: Props) {
+export function AnalyticsPage(props: Props) {
+  if (props.dataMode === "official") {
+    return <OfficialAnalyticsPage {...props} />;
+  }
+  return <SimulationAnalyticsPage {...props} />;
+}
+
+function SimulationAnalyticsPage({
+  ports,
+  selectedPortId,
+  onPortChange,
+}: Props) {
   const range = useDateRange();
   const { report, loading, error } = useAggregateReport(
     selectedPortId,
@@ -228,6 +244,40 @@ export function AnalyticsPage({ ports, selectedPortId, onPortChange }: Props) {
           </div>
         </>
       )}
+    </main>
+  );
+}
+
+function OfficialAnalyticsPage({
+  ports,
+  selectedPortId,
+  onPortChange,
+}: Props) {
+  const environment = useOfficialEnvironment(selectedPortId, true);
+
+  return (
+    <main className="content-page analytics-page" aria-labelledby="analytics-title">
+      <header className="content-page-heading">
+        <div>
+          <span className="page-eyebrow">OFFICIAL ENVIRONMENTAL INDICATORS</span>
+          <h1 id="analytics-title">Analytics</h1>
+          <p>Attributed Canadian weather and water-level observations; no vessel activity is inferred.</p>
+        </div>
+        <span className="official-mode-badge"><span /> OFFICIAL PUBLIC DATA</span>
+      </header>
+      <OfficialDataFilters
+        ports={ports}
+        selectedPortId={selectedPortId}
+        onPortChange={onPortChange}
+        note="Tide history is limited to the DFO station's available 7-day window."
+      />
+      <OfficialEnvironmentPanel state={environment} />
+      <p className="official-coverage-note">
+        Official public sources do not provide comparable real-time port calls,
+        arrivals, departures, or turnaround records for these ports. Those
+        commercial activity measures remain available only in clearly labelled
+        simulation mode.
+      </p>
     </main>
   );
 }

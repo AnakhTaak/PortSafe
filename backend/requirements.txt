@@ -9,3 +9,4 @@ GeoAlchemy2>=0.17,<0.19
 alembic>=1.14,<2.0
 psycopg[binary]>=3.2,<4.0
 truststore>=0.10,<1.0
+python-json-logger>=3.2,<4.0

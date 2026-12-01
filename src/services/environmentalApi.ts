@@ -5,10 +5,7 @@ import type {
   OfficialTideData,
   OfficialWeatherData,
 } from "../types/environmental";
-
-const apiBaseUrl = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1"
-).replace(/\/+$/, "");
+import { apiBaseUrl } from "./apiConfig";
 
 export class OfficialDataRequestError extends Error {
   constructor(message: string, readonly statusCode?: number) {

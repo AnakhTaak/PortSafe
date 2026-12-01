@@ -1,5 +1,9 @@
 # PortSafe
 
+## Containerized MVP
+
+The complete local application is designed to run with Docker Compose. Docker Desktop is the supported build and runtime environment on macOS when native Node.js or Python is unavailable.
+
 PortSafe is a map-first maritime operations demo. Vessel positions and port-activity statistics are fictional and explicitly simulated; the project does not use live AIS data. An optional Official Data mode separately retrieves attributed Canadian weather and water-level information from ECCC and DFO.
 
 ## Architecture
@@ -41,6 +45,55 @@ Official environmental data follows a separate path: ECCC provides nearby curren
 - Node.js 20.19+ or 22.12+ and npm
 - Python 3.10+
 - Docker Engine with Docker Compose v2 for PostgreSQL/PostGIS
+
+## Docker Compose deployment
+
+The supported Apple Silicon MVP workflow requires Docker Desktop and Docker Compose v2. Native Node.js and npm are not required.
+
+```bash
+cp .env.example .env
+# Replace change-me-local-only in .env with a local-only password.
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:4173`. The frontend Nginx container serves the SPA and proxies `/api/` and `/api/v1/ws/` traffic to FastAPI. The backend is not published on a host port.
+
+Compose applies migrations and idempotent demonstration seeds once the existing development database becomes healthy. It preserves named volumes and existing observations:
+
+```bash
+docker compose ps
+docker compose logs -f backend frontend
+docker compose exec backend alembic current
+docker compose exec backend python -m app.scripts.seed_demo_data
+docker compose exec backend python -m app.scripts.seed_demo_analytics
+```
+
+Database ports remain loopback-only:
+
+- Development PostgreSQL/PostGIS: `127.0.0.1:54329`
+- Isolated test PostgreSQL/PostGIS: `127.0.0.1:54330`
+
+The test database profile is separate:
+
+```bash
+docker compose --profile test up -d --build test-db
+docker compose exec test-db pg_isready -U portsafe -d portsafe_test
+```
+
+Stop containers without deleting data:
+
+```bash
+docker compose stop
+docker compose stop test-db
+```
+
+Remove containers while retaining named volumes:
+
+```bash
+docker compose down
+```
+
+Do not run `docker compose down -v` or otherwise delete the `portsafe_postgres_data` and `portsafe_postgres_test_data` volumes.
 
 ## Configuration
 

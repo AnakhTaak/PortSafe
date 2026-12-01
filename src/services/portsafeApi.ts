@@ -16,10 +16,7 @@ import type {
   MetricChange,
   VesselTypeDistribution,
 } from "../types/analytics";
-
-const apiBaseUrl = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1"
-).replace(/\/+$/, "");
+import { apiBaseUrl, websocketUrl } from "./apiConfig";
 
 type ApiStatus = {
   status: "operational";
@@ -463,10 +460,7 @@ export const portsafeApi = {
   ) => requestCsv(analyticsPath("report.csv", portId, startDate, endDate)),
 
   getVesselSocketUrl: (portId: string) => {
-    const url = new URL(`${apiBaseUrl}/ws/vessels`);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    url.searchParams.set("port_id", portId);
-    return url.toString();
+    return websocketUrl(`${apiBaseUrl}/ws/vessels`, portId);
   },
 
   parseVesselStreamMessage: (value: unknown) =>

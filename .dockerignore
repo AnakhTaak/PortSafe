@@ -1,0 +1,19 @@
+.git
+.gitignore
+.vscode
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+.vite
+*.tsbuildinfo
+README 2.md
+README 3.md
+src/components/map/VesselMarker 2.tsx
+src/hooks/useDashboard 2.ts
+backend/.venv
+backend/**/__pycache__
+backend/.pytest_cache
+**/*.log

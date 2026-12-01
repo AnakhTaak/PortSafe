@@ -26,7 +26,7 @@ type Props = {
   children?: ReactNode;
 };
 
-setWorkerUrl(mapWorkerUrl);
+setWorkerUrl(`${mapWorkerUrl}?v=phase6`);
 
 type MountedMarker = {
   id: string;
